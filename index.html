@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SIAP-PAK-SMP — Administrasi Guru Agama Kristen Kelas 7, 8, 9</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,600;0,700;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Login Screen Overlay (Template Auth: User & Master Admin) -->
+  <div class="login-screen" id="loginScreen" role="main" aria-label="Halaman Login SIAP-PAK-SMP">
+    <div class="login-split">
+      <!-- Left Branding Panel -->
+      <div class="login-brand-panel">
+        <div class="login-brand-inner">
+          <div class="login-logo-row">
+            <div class="brand-mark login-brand-mark" id="loginBrandMark" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v9"/>
+                <path d="M9 6h6"/>
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H12v4H6.5a2.5 2.5 0 0 1-2.5-1.5z"/>
+                <path d="M20 19.5A2.5 2.5 0 0 0 17.5 17H12v4h5.5a2.5 2.5 0 0 0 2.5-1.5z"/>
+                <path d="M4 19.5V13a2 2 0 0 1 2-2h6"/>
+                <path d="M20 19.5V13a2 2 0 0 0-2-2h-6"/>
+              </svg>
+            </div>
+            <div>
+              <div class="login-app-name">SIAP-PAK-SMP</div>
+              <div class="login-app-tag">Kurikulum Merdeka • Fase D</div>
+            </div>
+          </div>
+
+          <h2 class="login-headline">Sistem Informasi Administrasi Pembelajaran PAK-BP</h2>
+          <p class="login-desc">Kelola perangkat ajar Pendidikan Agama Kristen &amp; Budi Pekerti untuk SMP Kelas VII, VIII, dan IX dalam satu ruang kerja terpadu.</p>
+
+          <ul class="login-features">
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>CP, TP, ATP, KKTP, Prota &amp; Prosem tersinkronisasi</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>Upload &amp; baca otomatis file Word (.docx/.doc) &amp; PDF</span>
+            </li>
+            <li>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+              <span>Siap cetak PDF resmi, ekspor Word, Excel &amp; Backup JSON</span>
+            </li>
+          </ul>
+
+          <div class="login-verse">
+            &ldquo;Segala sesuatu harus berlangsung dengan sopan dan teratur.&rdquo;
+            <span>1 Korintus 14:40</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Login Card -->
+      <div class="login-form-panel">
+        <div class="login-card">
+          <div class="login-card-header">
+            <h3>Masuk ke Aplikasi</h3>
+            <p>Pilih jenis akun dan masukkan kredensial Anda</p>
+          </div>
+
+          <!-- Role Switcher Tabs -->
+          <div class="login-role-tabs" role="tablist" aria-label="Pilih Peran Login" id="loginRoleTabs">
+            <button type="button" class="login-role-tab active" data-login-role="user" role="tab" aria-selected="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span>User (Guru)</span>
+            </button>
+            <button type="button" class="login-role-tab" data-login-role="admin" role="tab" aria-selected="false">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>Master Admin</span>
+            </button>
+          </div>
+
+          <div class="login-error" id="loginError" role="alert" style="display:none;"></div>
+
+          <form id="loginForm" class="login-form" novalidate>
+            <div class="form-field">
+              <label for="loginUsername">Username / Email</label>
+              <div class="login-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                <input type="text" id="loginUsername" class="input" placeholder="Masukkan username" autocomplete="username" required>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label for="loginPassword">Kata Sandi</label>
+              <div class="login-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                <input type="password" id="loginPassword" class="input" placeholder="Masukkan kata sandi" autocomplete="current-password" required>
+                <button type="button" class="login-eye-btn" id="loginTogglePwd" aria-label="Tampilkan kata sandi" title="Tampilkan / sembunyikan kata sandi">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="login-options">
+              <label class="login-remember">
+                <input type="checkbox" id="loginRemember" checked>
+                <span>Ingat sesi login</span>
+              </label>
+              <span class="login-hint-link" id="loginRoleHint">Akses Perangkat Guru</span>
+            </div>
+
+            <button type="submit" class="btn btn-primary login-submit" id="loginSubmitBtn">
+              Masuk sebagai User (Guru)
+            </button>
+          </form>
+
+          <!-- Demo Account Helper -->
+          <div class="login-demo-box">
+            <div class="login-demo-title">Akun Demo Template (Klik untuk isi otomatis)</div>
+            <div class="login-demo-grid">
+              <button type="button" class="login-demo-btn" id="btnFillDemoUser">
+                <strong>User (Guru)</strong>
+                <span><code>guru</code> / <code>guru123</code></span>
+              </button>
+              <button type="button" class="login-demo-btn login-demo-admin" id="btnFillDemoAdmin">
+                <strong>Master Admin</strong>
+                <span><code>admin</code> / <code>admin123</code></span>
+              </button>
+            </div>
+            <div class="login-demo-note">Template login lokal berbasis browser (<code>localStorage</code>). Cocok untuk demo &amp; prototipe sebelum terhubung ke server/database.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell" id="appShell" style="display:none;">
+    <!-- Sidebar Overlay (Mobile) -->
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark" id="sbBrandMark" aria-hidden="true">
+          <!-- Minimalist Open Book + Cross -->
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v9"/>
+            <path d="M9 6h6"/>
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H12v4H6.5a2.5 2.5 0 0 1-2.5-1.5z"/>
+            <path d="M20 19.5A2.5 2.5 0 0 0 17.5 17H12v4h5.5a2.5 2.5 0 0 0 2.5-1.5z"/>
+            <path d="M4 19.5V13a2 2 0 0 1 2-2h6"/>
+            <path d="M20 19.5V13a2 2 0 0 0-2-2h-6"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">SIAP-PAK-SMP</div>
+          <div class="brand-sub">Administrasi PAK-BP</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebarNav" aria-label="Menu Utama">
+        <div class="nav-section-label">Ringkasan</div>
+        <button class="nav-item active" data-page="dashboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Beranda</span>
+        </button>
+
+        <div class="nav-section-label">Perangkat Kurikulum</div>
+        <button class="nav-item" data-page="cp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>CP (Fase D)</span>
+          <span class="nav-badge">4 El</span>
+        </button>
+        <button class="nav-item" data-page="tp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+          <span>TP (Tujuan)</span>
+          <span class="nav-badge" id="navTpCount">14</span>
+        </button>
+        <button class="nav-item" data-page="atp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          <span>ATP (Alur TP)</span>
+        </button>
+        <button class="nav-item" data-page="kktp">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span>KKTP (Kriteria)</span>
+        </button>
+        <button class="nav-item" data-page="modul">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>
+          <span>Modul Ajar</span>
+          <span class="nav-badge" style="background:rgba(42,107,87,0.45);color:#D9F6EC;">PM</span>
+        </button>
+
+        <div class="nav-section-label">Program Waktu</div>
+        <button class="nav-item" data-page="prota">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <span>Prota (Tahunan)</span>
+        </button>
+        <button class="nav-item" data-page="prosem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          <span>Prosem (Semester)</span>
+        </button>
+
+        <div class="nav-section-label">Pengaturan</div>
+        <button class="nav-item" data-page="users" id="navUsersItem" style="display:none;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Kelola Pengguna</span>
+          <span class="nav-badge" style="background:rgba(212,164,55,0.3);color:#FFF3C4;">Admin</span>
+        </button>
+        <button class="nav-item" data-page="identitas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-6h6v6"/></svg>
+          <span>Identitas &amp; Backup</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-role-row">
+          <span class="sidebar-role-pill" id="sbRolePill">USER</span>
+          <button type="button" class="sidebar-logout-btn" id="btnLogout" title="Keluar dari akun">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>Keluar</span>
+          </button>
+        </div>
+        <div class="sidebar-user-row">
+          <div class="sidebar-avatar" id="sbUserAvatar" aria-hidden="true">MK</div>
+          <div class="sidebar-user-info">
+            <div class="sidebar-teacher-name" id="sbTeacherName">Maria Kristiana, S.Th.</div>
+            <div class="sidebar-school-name" id="sbSchoolName">SMP Negeri Harapan Bangsa</div>
+          </div>
+        </div>
+        <span class="sidebar-year" id="sbYear">TA 2026/2027</span>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" id="menuToggle" aria-label="Buka Menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 class="page-heading" id="pageHeading">Beranda</h1>
+            <div class="page-crumb" id="pageCrumb">Administrasi Guru Pendidikan Agama Kristen &amp; Budi Pekerti • Fase D</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="segmented" role="group" aria-label="Pilih Kelas" id="gradeSwitcher">
+            <button data-grade="7" class="active"><span class="grade-label-long">Kelas </span>VII</button>
+            <button data-grade="8"><span class="grade-label-long">Kelas </span>VIII</button>
+            <button data-grade="9"><span class="grade-label-long">Kelas </span>IX</button>
+          </div>
+
+          <div class="export-wrap">
+            <button class="btn btn-gold" id="exportToggleBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span class="export-label">Cetak / Ekspor</span>
+            </button>
+            <div class="export-menu" id="exportMenu">
+              <button id="btnPrintPdf">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                <span>Cetak / Simpan PDF</span>
+              </button>
+              <button id="btnExportWord">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span>Ekspor Word (.doc)</span>
+              </button>
+              <button id="btnExportExcel">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+                <span>Ekspor Excel (.xls)</span>
+              </button>
+              <hr>
+              <button id="btnExportJson">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>Backup Semua Data (.json)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="content" id="appContent">
+        <!-- Rendered dynamically by app.js -->
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal -->
+  <div class="modal-backdrop" id="modalBackdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modalTitle">Judul Modal</h3>
+        <button class="btn btn-icon" id="modalCloseBtn" aria-label="Tutup">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <!-- Hidden file input for JSON restore -->
+  <input type="file" id="jsonImportInput" accept=".json,application/json" style="display:none;">
+  <!-- Hidden file input for Word/PDF auto-reader -->
+  <input type="file" id="docUploadInput" accept=".docx,.doc,.pdf,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" style="display:none;">
+  <!-- Hidden file inputs for School Logo & User Photo -->
+  <input type="file" id="schoolLogoInput" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="display:none;">
+  <input type="file" id="userPhotoInput" accept="image/png,image/jpeg,image/webp" style="display:none;">
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Client-side Word (.docx) & PDF (.pdf) readers -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+
+  <script src="data.js"></script>
+  <script src="auth.js"></script>
+  <script src="modul.js"></script>
+  <script src="importer.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
