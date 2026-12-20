@@ -8,6 +8,19 @@
 (function () {
   const USERS_KEY = "siap_pak_smp_users_v1";
   const SESSION_KEY = "siap_pak_smp_session_v1";
+  const PENGAWAS_SEED_KEY = "siap_pak_smp_pengawas_seeded_v1";
+
+  const ROLE_LABELS = {
+    admin: "Master Admin",
+    user: "User (Guru)",
+    pengawas: "Pengawas"
+  };
+
+  function normalizeRole(role) {
+    if (role === "admin") return "admin";
+    if (role === "pengawas") return "pengawas";
+    return "user";
+  }
 
   // Simple deterministic digest so default/stored passphrases are not saved raw
   function simpleDigest(str) {
@@ -31,7 +44,7 @@
         username: "admin",
         nama: "Master Administrator",
         email: "admin@siappak.sch.id",
-        role: "admin", // 'admin' | 'user'
+        role: "admin", // 'admin' | 'user' | 'pengawas'
         aktif: true,
         sekolah: "SMP Negeri Harapan Bangsa",
         foto: "",
@@ -49,6 +62,18 @@
         foto: "",
         pwdHash: simpleDigest("guru123"),
         createdAt: "2026-07-13"
+      },
+      {
+        id: "u-pengawas-1",
+        username: "pengawas",
+        nama: "Pdt. Yohanes Saputra, M.Pd.K.",
+        email: "pengawas@siappak.sch.id",
+        role: "pengawas",
+        aktif: true,
+        sekolah: "Dinas Pendidikan / Pengawas PAK",
+        foto: "",
+        pwdHash: simpleDigest("pengawas123"),
+        createdAt: "2026-07-13"
       }
     ];
   }
@@ -58,13 +83,25 @@
       const raw = localStorage.getItem(USERS_KEY);
       if (raw) {
         const list = JSON.parse(raw);
-        if (Array.isArray(list) && list.length > 0) return list;
+        if (Array.isArray(list) && list.length > 0) {
+          // Seed default pengawas account once for existing browser storage
+          if (!list.some(u => u.role === "pengawas") && !localStorage.getItem(PENGAWAS_SEED_KEY)) {
+            const p = buildDefaultUsers().find(u => u.role === "pengawas");
+            if (p && !list.some(u => u.username.toLowerCase() === p.username)) {
+              list.push(p);
+              saveUsers(list);
+            }
+            localStorage.setItem(PENGAWAS_SEED_KEY, "1");
+          }
+          return list;
+        }
       }
     } catch (e) {
       console.warn("Gagal memuat daftar pengguna:", e);
     }
     const defaults = buildDefaultUsers();
     saveUsers(defaults);
+    try { localStorage.setItem(PENGAWAS_SEED_KEY, "1"); } catch (e) {}
     return defaults;
   }
 
@@ -116,7 +153,7 @@
       return { ok: false, message: "Akun ini sedang dinonaktifkan oleh Master Admin." };
     }
     if (expectedRole && found.role !== expectedRole) {
-      const label = found.role === "admin" ? "Master Admin" : "User (Guru)";
+      const label = ROLE_LABELS[found.role] || "User (Guru)";
       return {
         ok: false,
         message: `Akun "${found.username}" terdaftar sebagai ${label}. Silakan pilih tab ${label}.`
@@ -149,16 +186,26 @@
     if (!uClean || !nama || !password) {
       return { ok: false, message: "Username, nama lengkap, dan kata sandi wajib diisi." };
     }
+    if (uClean.length < 3) {
+      return { ok: false, message: "Username minimal 3 karakter." };
+    }
+    if (String(password).length < 4) {
+      return { ok: false, message: "Kata sandi minimal 4 karakter." };
+    }
     const users = loadUsers();
     if (users.some(u => u.username.toLowerCase() === uClean)) {
       return { ok: false, message: `Username "${uClean}" sudah digunakan.` };
+    }
+    const emailClean = String(email || "").trim().toLowerCase();
+    if (emailClean && users.some(u => u.email && u.email.toLowerCase() === emailClean)) {
+      return { ok: false, message: `Email "${emailClean}" sudah terdaftar.` };
     }
     const newUser = {
       id: "u-" + Date.now(),
       username: uClean,
       nama: String(nama).trim(),
       email: String(email || "").trim(),
-      role: role === "admin" ? "admin" : "user",
+      role: normalizeRole(role),
       aktif: true,
       sekolah: String(sekolah || "").trim(),
       foto: foto || "",
@@ -168,6 +215,15 @@
     users.push(newUser);
     saveUsers(users);
     return { ok: true, user: newUser };
+  }
+
+  // Self-registration from Login screen: only allows 'user' or 'pengawas' (never 'admin')
+  function registerUser({ username, nama, email, sekolah, password, confirmPassword, role }) {
+    if (password !== confirmPassword) {
+      return { ok: false, message: "Konfirmasi kata sandi tidak cocok." };
+    }
+    const safeRole = role === "pengawas" ? "pengawas" : "user";
+    return addUser({ username, nama, email, sekolah, password, role: safeRole, foto: "" });
   }
 
   function updateUser(id, patch) {
@@ -184,7 +240,7 @@
     }
     if (patch.nama !== undefined) u.nama = String(patch.nama).trim();
     if (patch.email !== undefined) u.email = String(patch.email).trim();
-    if (patch.role !== undefined) u.role = patch.role === "admin" ? "admin" : "user";
+    if (patch.role !== undefined) u.role = normalizeRole(patch.role);
     if (patch.sekolah !== undefined) u.sekolah = String(patch.sekolah).trim();
     if (patch.foto !== undefined) u.foto = String(patch.foto || "");
     if (patch.aktif !== undefined) u.aktif = !!patch.aktif;
@@ -216,11 +272,13 @@
   }
 
   window.SIAP_AUTH = {
+    ROLE_LABELS,
     loadUsers,
     getSession,
     login,
     logout,
     addUser,
+    registerUser,
     updateUser,
     deleteUser,
     resetUsersToDefault
