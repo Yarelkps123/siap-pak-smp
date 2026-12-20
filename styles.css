@@ -2657,3 +2657,254 @@ table.prosem-table tfoot td {
   flex: 1;
   text-align: center;
 }
+
+/* ============================================================
+   AUTH REGISTER SWITCH, 3-ROLE TABS & PENGAWAS PROTECTION
+   ============================================================ */
+.login-auth-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.login-auth-btn {
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.8px;
+  font-weight: 700;
+  padding: 8px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.login-auth-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.login-auth-btn.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-dark);
+}
+
+.login-role-tabs-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.login-role-tabs-3 .login-role-tab {
+  font-size: 12px;
+  padding: 8px 6px;
+  gap: 5px;
+}
+
+.login-role-tab[data-login-role="pengawas"].active {
+  background: linear-gradient(135deg, #2A6B57 0%, #1F5444 100%);
+  box-shadow: 0 2px 8px rgba(42, 107, 87, 0.3);
+}
+
+.login-submit.pengawas-mode {
+  background: linear-gradient(135deg, #2A6B57 0%, #1F5444 100%);
+  border-color: #1F5444;
+}
+.login-submit.pengawas-mode:hover {
+  background: #1A4639;
+  border-color: #1A4639;
+}
+
+.login-success {
+  background: var(--sage-soft);
+  border: 1px solid #A8D5C4;
+  color: #184D3C;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 10px 12px;
+  border-radius: 9px;
+  margin-bottom: 14px;
+  line-height: 1.45;
+}
+
+.login-reg-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.login-demo-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.login-demo-grid-3 .login-demo-btn {
+  padding: 7px 8px;
+}
+
+.login-demo-grid-3 .login-demo-btn span {
+  font-size: 10px;
+  word-break: break-word;
+}
+
+.login-demo-btn.login-demo-pengawas:hover {
+  border-color: var(--sage);
+  background: var(--sage-soft);
+}
+
+.sidebar-role-pill.is-pengawas {
+  background: rgba(42, 107, 87, 0.45);
+  color: #DDF7EE;
+  border-color: rgba(132, 212, 184, 0.55);
+}
+
+.pengawas-topbar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--sage-soft);
+  border: 1px solid #A9D8C7;
+  color: #184E3C;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.badge-pengawas {
+  background: var(--sage-soft);
+  color: var(--sage);
+}
+
+/* Pengawas Read-Only & Deterrent Layers */
+body.pengawas-mode {
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+body.pengawas-mode img {
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+body.pengawas-mode .pengawas-hide,
+body.pengawas-mode .actions-col,
+body.pengawas-mode .btn-upload,
+body.pengawas-mode #topbarExportWrap {
+  display: none !important;
+}
+
+.pengawas-watermark {
+  display: none;
+  position: fixed;
+  inset: -40%;
+  width: 180%;
+  height: 180%;
+  pointer-events: none;
+  z-index: 900;
+  overflow: hidden;
+  transform: rotate(-28deg);
+  opacity: 0.11;
+}
+
+body.pengawas-mode .pengawas-watermark {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-content: space-around;
+  justify-items: center;
+  gap: 48px 24px;
+}
+
+.pengawas-wm-item {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #1B365D;
+  white-space: nowrap;
+  text-transform: uppercase;
+}
+
+.pengawas-shield {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 29, 52, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  z-index: 1200;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+body.pengawas-mode.pengawas-blurred .pengawas-shield {
+  display: flex;
+}
+
+.pengawas-shield-card {
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 28px 26px;
+  max-width: 420px;
+  text-align: center;
+  box-shadow: var(--shadow-lg);
+}
+
+.pengawas-shield-card svg {
+  color: var(--sage);
+  margin-bottom: 10px;
+}
+
+.pengawas-shield-card h3 {
+  font-family: var(--font-serif);
+  font-size: 18px;
+  color: var(--primary-dark);
+  margin: 0 0 8px;
+}
+
+.pengawas-shield-card p {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  margin: 0 0 16px;
+  line-height: 1.55;
+}
+
+.pengawas-print-block {
+  display: none;
+}
+
+@media print {
+  .pengawas-watermark,
+  .pengawas-shield {
+    display: none !important;
+  }
+
+  body.pengawas-mode .app-shell,
+  body.pengawas-mode .login-screen,
+  body.pengawas-mode .modal-backdrop {
+    display: none !important;
+  }
+
+  body.pengawas-mode .pengawas-print-block {
+    display: block !important;
+    text-align: center;
+    padding: 80px 20px;
+    font-family: var(--font-sans);
+    color: #111827;
+  }
+}
+
+@media (max-width: 520px) {
+  .login-reg-row,
+  .login-demo-grid-3 {
+    grid-template-columns: 1fr;
+  }
+  .pengawas-topbar-badge span {
+    display: none;
+  }
+}
