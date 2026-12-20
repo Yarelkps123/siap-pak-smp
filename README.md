@@ -1,0 +1,47 @@
+# SIAP-PAK-SMP
+
+**Sistem Informasi Administrasi Pembelajaran Pendidikan Agama Kristen & Budi Pekerti (SMP Kelas VII, VIII, IX — Kurikulum Merdeka Fase D)**
+
+Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.html` langsung di browser atau jalankan melalui server HTTP lokal.
+
+## Fitur Lengkap
+
+1. **Login Template (User & Master Admin)** (`auth.js`)
+   - **User (Guru):** `guru` / `guru123` — akses penuh perangkat ajar, upload dokumen, cetak/ekspor, edit logo sekolah & foto profil sendiri.
+   - **Master Admin:** `admin` / `admin123` — semua akses guru + menu **Kelola Pengguna** (tambah/edit/reset sandi, aktif/nonaktif, hapus akun) & **Reset Data Awal**.
+   - *(Catatan: autentikasi lokal berbasis `localStorage` untuk demo/prototipe/penggunaan lokal.)*
+
+2. **Perangkat Kurikulum Terintegrasi** (`data.js`, `modul.js`, `app.js`)
+   - **Beranda:** Ringkasan KPI, grafik sebaran JP per elemen, tabel perbandingan Kelas VII–IX, dan akses cepat.
+   - **CP (Fase D):** Rujukan BSKAP No. 032/H/KR/2024 — Rasional, CP Umum, 4 Elemen, dan 10 Subelemen (bisa dicari, difilter, dan diedit).
+   - **TP (Tujuan Pembelajaran):** 42 TP bawaan (14 TP per kelas) lengkap dengan Bab, lingkup materi, ayat Alkitab, dimensi P5, dan JP (Tambah/Edit/Hapus).
+   - **ATP (Alur Tujuan Pembelajaran):** Atur urutan dengan tombol `↑ / ↓`, indikator, asesmen, sumber belajar, dan akumulasi JP otomatis.
+   - **KKTP:** 3 pendekatan resmi Kurikulum Merdeka — **Rubrik (4 Level)**, **Deskripsi Kriteria**, dan **Interval Nilai** (KKM dapat diatur).
+   - **Modul Ajar (Pembelajaran Mendalam / Deep Learning):** 42 draf lengkap sesuai format terbaru Kemendikdasmen (A. Identitas, B. Identifikasi & **8 Dimensi Profil Lulusan**, C. 4 Pilar Desain Pembelajaran, D. Pengalaman Belajar: **Berkesadaran, Bermakna, Menggembirakan** + **Memahami, Mengaplikasi, Merefleksi**, E. Asesmen Awal/Proses/Akhir, F. Lampiran LKPD, Bahan Bacaan, Refleksi Guru & Rubrik KKTP).
+   - **Prota (Program Tahunan):** Kelas VII (`72 JP`), Kelas VIII (`72 JP`), Kelas IX (`64 JP`) — tersinkronisasi otomatis dengan TP, ATP, dan Prosem.
+   - **Prosem (Program Semester):** Matriks interaktif per bulan & pekan efektif, status pekan (`Efektif`, `STS`, `SAS/SAT`, `US`, `Libur`), distribusi otomatis, dan indikator selisih JP.
+
+3. **Upload File Otomatis (Word / PDF)** (`importer.js`)
+   - Tersedia pada halaman **CP**, **TP**, **ATP**, dan **KKTP**.
+   - Mendukung `.docx` (`mammoth.js`), `.pdf` berbasis teks (`pdf.js`), `.doc` (HTML/ekspor SIAP-PAK-SMP), dan `.txt` dengan modal pratinjau sebelum diterapkan.
+
+4. **Logo Sekolah (NPSN Kemendikdasmen) & Foto Pengguna**
+   - User (Guru) & Master Admin dapat mengunggah **Logo Aplikasi / Logo Sekolah** (`PNG/JPG/WEBP/SVG` atau URL) dan mengecek **NPSN 8 digit** melalui tautan resmi Kemendikdasmen.
+   - Setiap akun memiliki **Foto Pengguna** terpisah (tampil di sidebar, Beranda, dan Kelola Pengguna).
+
+5. **Cetak, Ekspor & Cadangan**
+   - **Cetak / Simpan PDF** lengkap dengan Kop Surat berlogo & tanda tangan Kepala Sekolah + Guru.
+   - **Ekspor Word (`.doc`)**, **Ekspor Excel (`.xls`)**, dan **Backup/Pulihkan JSON (`.json`)**.
+
+## Struktur File
+- `index.html` — Kerangka aplikasi & tampilan login
+- `styles.css` — Tema visual responsif & gaya cetak dokumen resmi
+- `data.js` — Data awal CP, TP, Prota, Prosem, KKTP (Kelas VII–IX)
+- `auth.js` — Template manajemen akun & sesi login lokal
+- `modul.js` — Generator Modul Ajar Pembelajaran Mendalam (8 DPL)
+- `importer.js` — Pembaca otomatis file Word (`.docx`/`.doc`) & PDF
+- `app.js` — Logika utama aplikasi, CRUD, matriks Prosem & ekspor
+
+## Catatan Penggunaan
+- Semua perubahan otomatis tersimpan di `localStorage` browser perangkat Anda. Gunakan **Backup JSON** secara berkala untuk menyimpan arsip atau memindahkan data antar perangkat.
+- Pembacaan `.docx` dan `.pdf` membutuhkan koneksi internet saat pertama kali memuat `mammoth.js` dan `pdf.js` dari CDN.
