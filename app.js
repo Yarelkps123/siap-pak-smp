@@ -55,9 +55,26 @@
   let state = loadState();
   let currentSession = null;
   let selectedLoginRole = "user";
+  let authScreenMode = "login"; // 'login' | 'register'
 
   function isAdmin() {
     return !!(currentSession && currentSession.role === "admin");
+  }
+
+  function isPengawas() {
+    return !!(currentSession && currentSession.role === "pengawas");
+  }
+
+  function canEdit() {
+    return !!(currentSession && !isPengawas());
+  }
+
+  function blockIfPengawas(actionLabel) {
+    if (isPengawas()) {
+      showToast(`Akses ditolak: Akun Pengawas hanya dapat membaca (${actionLabel || "tidak diizinkan"}).`);
+      return true;
+    }
+    return false;
   }
 
   // ==================== STORAGE ====================
@@ -77,6 +94,7 @@
   }
 
   function saveState(toastMsg) {
+    if (isPengawas()) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
@@ -296,18 +314,59 @@
     reader.readAsDataURL(file);
   }
 
+  function renderPengawasWatermark() {
+    const wm = document.getElementById("pengawasWatermark");
+    if (!wm) return;
+    if (!isPengawas() || !currentSession) {
+      wm.innerHTML = "";
+      return;
+    }
+    const today = new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" });
+    const text = `PENGAWAS • ${currentSession.username.toUpperCase()} • ${currentSession.nama} • HANYA BACA • ${today}`;
+    wm.innerHTML = Array.from({ length: 28 }, () => `<div class="pengawas-wm-item">${esc(text)}</div>`).join("");
+  }
+
+  function applyRoleUiState() {
+    const admin = isAdmin();
+    const pengawas = isPengawas();
+    document.body.classList.toggle("pengawas-mode", pengawas);
+    if (!pengawas) document.body.classList.remove("pengawas-blurred");
+    renderPengawasWatermark();
+
+    // Topbar export menu & Backup JSON visibility
+    const expWrap = document.getElementById("topbarExportWrap");
+    const pengawasBadge = document.getElementById("pengawasTopbarBadge");
+    const expJsonBtn = document.getElementById("btnExportJson");
+    const expJsonDiv = document.getElementById("exportJsonDivider");
+    if (expWrap) expWrap.style.display = pengawas ? "none" : "block";
+    if (pengawasBadge) pengawasBadge.style.display = pengawas ? "inline-flex" : "none";
+    if (expJsonBtn) expJsonBtn.style.display = admin ? "flex" : "none";
+    if (expJsonDiv) expJsonDiv.style.display = admin ? "block" : "none";
+
+    // Sidebar menu visibility by role
+    const navUsers = document.getElementById("navUsersItem");
+    const navIdentitas = document.getElementById("navIdentitasItem");
+    const navIdentitasLabel = document.getElementById("navIdentitasLabel");
+    const navSettingsLabel = document.getElementById("navSettingsLabel");
+    if (navUsers) navUsers.style.display = admin ? "flex" : "none";
+    if (navIdentitas) navIdentitas.style.display = pengawas ? "none" : "flex";
+    if (navSettingsLabel) navSettingsLabel.style.display = pengawas ? "none" : "block";
+    if (navIdentitasLabel) {
+      navIdentitasLabel.textContent = admin ? "Identitas & Backup" : "Identitas Sekolah";
+    }
+  }
+
   function updateSidebarSummary() {
     const id = state.identity;
     syncBrandLogos();
+    applyRoleUiState();
     const rolePill = document.getElementById("sbRolePill");
-    const navUsers = document.getElementById("navUsersItem");
     if (rolePill) {
       const admin = isAdmin();
-      rolePill.textContent = admin ? "MASTER ADMIN" : "USER • GURU";
+      const pengawas = isPengawas();
+      rolePill.textContent = admin ? "MASTER ADMIN" : pengawas ? "PENGAWAS • BACA" : "USER • GURU";
       rolePill.classList.toggle("is-admin", admin);
-    }
-    if (navUsers) {
-      navUsers.style.display = isAdmin() ? "flex" : "none";
+      rolePill.classList.toggle("is-pengawas", pengawas);
     }
     const displayName = (currentSession && currentSession.nama) || id.namaGuru || "Guru PAK-BP";
     const displaySchool = (currentSession && currentSession.sekolah) || id.sekolah || "Sekolah";
@@ -381,13 +440,23 @@
       showToast("Halaman Kelola Pengguna hanya untuk Master Admin.");
       return;
     }
+    if (page === "identitas" && isPengawas()) {
+      showToast("Akun Pengawas hanya memiliki akses membaca perangkat ajar.");
+      return;
+    }
     ui.page = page;
+    if (isPengawas() && ui.page === "modul") {
+      ui.modulTab = "preview";
+    }
     document.querySelectorAll("#sidebarNav .nav-item").forEach(btn => {
       btn.classList.toggle("active", btn.dataset.page === page);
     });
     const meta = PAGE_META[page] || PAGE_META.dashboard;
     document.getElementById("pageHeading").textContent = meta.title;
-    document.getElementById("pageCrumb").textContent = meta.crumb;
+    document.getElementById("pageCrumb").textContent =
+      (page === "identitas" && !isAdmin())
+        ? "Kop Surat, Logo Sekolah, Foto Pengguna, dan Tanda Tangan Dokumen"
+        : meta.crumb;
     document.getElementById("sidebar").classList.remove("open");
     document.getElementById("sidebarOverlay").classList.remove("open");
     renderCurrentPage();
@@ -406,7 +475,7 @@
       case "prota":     container.innerHTML = viewProta(); break;
       case "prosem":    container.innerHTML = viewProsem(); break;
       case "users":     container.innerHTML = isAdmin() ? viewUsers() : viewDashboard(); break;
-      case "identitas": container.innerHTML = viewIdentitas(); break;
+      case "identitas": container.innerHTML = isPengawas() ? viewDashboard() : viewIdentitas(); break;
       default:          container.innerHTML = viewDashboard();
     }
     bindPageEvents();
@@ -623,7 +692,7 @@
             <h3 class="card-title">Ringkasan Administrasi Kelas VII, VIII, dan IX</h3>
             <div class="card-subtitle">Semua data tersimpan otomatis di browser perangkat ini (localStorage)</div>
           </div>
-          <button class="btn btn-sm btn-primary" data-goto="identitas">Atur Identitas &amp; Kop Surat</button>
+          <button class="btn btn-sm btn-primary pengawas-hide" data-goto="identitas">Atur Identitas &amp; Kop Surat</button>
         </div>
         <div class="table-wrap">
           <table class="data-table">
@@ -676,7 +745,7 @@
                 <div class="cp-sub-box">
                   <h4>
                     <span>${esc(s.nama)}</span>
-                    <button class="btn btn-sm btn-icon no-print" title="Edit Subelemen CP" data-edit-sub="${esc(el.id)}|${esc(s.id)}">
+                    <button class="btn btn-sm btn-icon no-print pengawas-hide" title="Edit Subelemen CP" data-edit-sub="${esc(el.id)}|${esc(s.id)}">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                     </button>
                   </h4>
@@ -704,7 +773,7 @@
         </div>
         <div class="toolbar-group">
           ${uploadBtnHtml("cp")}
-          <button class="btn btn-primary" id="btnEditCpUmum">
+          <button class="btn btn-primary pengawas-hide" id="btnEditCpUmum">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             Edit CP Umum &amp; Rasional
           </button>
@@ -801,7 +870,7 @@
         </div>
         <div class="toolbar-group">
           ${uploadBtnHtml("tp")}
-          <button class="btn btn-primary" id="btnAddTp">
+          <button class="btn btn-primary pengawas-hide" id="btnAddTp">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             Tambah TP Baru
           </button>
@@ -907,7 +976,7 @@
             <h3 class="card-title">Alur Tujuan Pembelajaran — Kelas ${GRADE_ROMAN[ui.grade]}</h3>
             <div class="card-subtitle">Total ${tps.length} TP berurutan • Akumulasi ${cumJp} JP per tahun</div>
           </div>
-          <div class="toolbar-group no-print">
+          <div class="toolbar-group no-print pengawas-hide">
             ${uploadBtnHtml("atp")}
             <button class="btn btn-sm btn-primary" id="btnAddTpFromAtp">+ Tambah TP ke Alur</button>
           </div>
@@ -1133,8 +1202,10 @@
               <div style="margin-top:2px;">${esc(tp.tp)}</div>
             </td>
             <td class="center" style="width:110px;">
-              <input type="number" min="1" max="24" class="input no-print" style="width:66px;text-align:center;padding:4px 6px;font-weight:700;" value="${tp.jp}" data-prota-jp="${tp.id}">
-              <span class="print-only"><strong>${tp.jp} JP</strong></span>
+              ${isPengawas()
+                ? `<strong>${tp.jp} JP</strong>`
+                : `<input type="number" min="1" max="24" class="input no-print" style="width:66px;text-align:center;padding:4px 6px;font-weight:700;" value="${tp.jp}" data-prota-jp="${tp.id}"><span class="print-only"><strong>${tp.jp} JP</strong></span>`
+              }
             </td>
             <td class="center" style="width:90px;font-size:12px;">Smt ${tp.semester}</td>
           </tr>
@@ -1369,7 +1440,7 @@
           </div>
           <span class="badge badge-ok" style="padding:6px 11px;">${effWeeks} Pekan Efektif • Target ${targetJp} JP</span>
         </div>
-        <div class="toolbar-group">
+        <div class="toolbar-group pengawas-hide">
           <button class="btn btn-sm" id="btnToggleCalendar">
             ${ui.prosemShowCalendar ? "Tutup" : "Atur"} Pekan Efektif
           </button>
@@ -1603,11 +1674,12 @@
             </div>
           </div>
 
+          ${isAdmin() ? `
           <div class="card">
             <div class="card-header">
               <div>
                 <h3 class="card-title">Cadangan &amp; Pulihkan Data</h3>
-                <div class="card-subtitle">Pindahkan seluruh administrasi antar komputer atau simpan arsip tahunan</div>
+                <div class="card-subtitle">Khusus Master Admin • Arsip &amp; pemulihan seluruh data aplikasi</div>
               </div>
             </div>
             <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
@@ -1620,19 +1692,13 @@
                 Pulihkan dari File JSON
               </button>
               <hr style="border:none;border-top:1px solid var(--border);margin:6px 0;">
-              ${isAdmin() ? `
-                <button class="btn btn-danger" id="btnResetDefault" style="width:100%;">
-                  Reset Semua ke Data Awal Kurikulum Merdeka
-                </button>
-                <div class="form-hint">Perhatian (Master Admin): Reset akan mengembalikan seluruh CP, TP, ATP, KKTP, Prota, Prosem, dan Identitas ke data bawaan.</div>
-              ` : `
-                <div class="callout" style="margin:0;">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                  <div>Fitur <strong>Reset Data Awal</strong> dan <strong>Kelola Pengguna</strong> hanya dapat diakses oleh akun <strong>Master Admin</strong>.</div>
-                </div>
-              `}
+              <button class="btn btn-danger" id="btnResetDefault" style="width:100%;">
+                Reset Semua ke Data Awal Kurikulum Merdeka
+              </button>
+              <div class="form-hint">Perhatian (Master Admin): Reset akan mengembalikan seluruh CP, TP, ATP, KKTP, Prota, Prosem, dan Identitas ke data bawaan.</div>
             </div>
           </div>
+          ` : ""}
         </div>
       </div>
     `;
@@ -1683,7 +1749,7 @@
           </div>
           <div class="modul-card-foot">
             <button class="btn btn-sm btn-primary" data-open-modul="${tp.id}|preview">Buka Modul</button>
-            <button class="btn btn-sm" data-open-modul="${tp.id}|edit">Edit</button>
+            <button class="btn btn-sm pengawas-hide" data-open-modul="${tp.id}|edit">Edit</button>
           </div>
         </div>
       `;
@@ -1736,7 +1802,7 @@
           <span class="badge-code">${esc(tp.code)}</span>
           <span class="badge ${m.customized ? 'badge-ok' : 'badge-gold'}">${m.customized ? 'Sudah Disesuaikan' : 'Draf Otomatis'}</span>
         </div>
-        <div class="toolbar-group">
+        <div class="toolbar-group pengawas-hide">
           <button class="btn btn-sm" id="btnRegenModul" title="Buat ulang dari data terbaru CP/TP/KKTP">↻ Buat Ulang Otomatis</button>
           <button class="btn btn-sm btn-gold" id="btnPrintModul">Cetak / PDF</button>
           <button class="btn btn-sm btn-primary" id="btnWordModul">Ekspor Word (.doc)</button>
@@ -1745,11 +1811,11 @@
 
       <div class="tabs no-print">
         <button class="tab-btn ${ui.modulTab === "preview" ? "active" : ""}" data-modul-tab="preview">Pratinjau Dokumen Resmi</button>
-        <button class="tab-btn ${ui.modulTab === "edit" ? "active" : ""}" data-modul-tab="edit">Edit Isi Modul Ajar</button>
+        <button class="tab-btn pengawas-hide ${ui.modulTab === "edit" ? "active" : ""}" data-modul-tab="edit">Edit Isi Modul Ajar</button>
       </div>
     `;
 
-    if (ui.modulTab === "edit") {
+    if (ui.modulTab === "edit" && !isPengawas()) {
       return `
         ${topBar}
         <form id="modulEditorForm">
@@ -2049,10 +2115,13 @@
     const total = users.length;
     const adminCount = users.filter(u => u.role === "admin").length;
     const userCount = users.filter(u => u.role === "user").length;
+    const pengawasCount = users.filter(u => u.role === "pengawas").length;
     const activeCount = users.filter(u => u.aktif).length;
 
     const rows = users.map(u => {
       const isSelf = currentSession && currentSession.userId === u.id;
+      const roleBadgeCls = u.role === "admin" ? "badge-gold" : u.role === "pengawas" ? "badge-pengawas" : "badge-el-1";
+      const roleLabel = u.role === "admin" ? "Master Admin" : u.role === "pengawas" ? "Pengawas" : "User (Guru)";
       return `
         <tr>
           <td>
@@ -2066,8 +2135,8 @@
           </td>
           <td><span class="badge-code">${esc(u.username)}</span></td>
           <td class="center">
-            <span class="badge ${u.role === "admin" ? "badge-gold" : "badge-el-1"}">
-              ${u.role === "admin" ? "Master Admin" : "User (Guru)"}
+            <span class="badge ${roleBadgeCls}">
+              ${roleLabel}
             </span>
           </td>
           <td>${esc(u.sekolah || "-")}</td>
@@ -2110,12 +2179,12 @@
           <div class="kpi-icon" style="background:var(--sage-soft);color:var(--sage);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
         </div>
         <div class="kpi-card">
-          <div><div class="kpi-label">Master Admin</div><div class="kpi-value">${adminCount}</div><div class="kpi-meta">Akses penuh sistem</div></div>
-          <div class="kpi-icon" style="background:var(--gold-soft);color:var(--gold);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+          <div><div class="kpi-label">Pengawas</div><div class="kpi-value">${pengawasCount}</div><div class="kpi-meta">Hanya baca (Read-Only)</div></div>
+          <div class="kpi-icon" style="background:var(--sage-soft);color:var(--sage);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
         <div class="kpi-card">
-          <div><div class="kpi-label">Status Aktif</div><div class="kpi-value">${activeCount}</div><div class="kpi-meta">${total - activeCount} nonaktif</div></div>
-          <div class="kpi-icon" style="background:var(--el-3-bg);color:var(--el-3);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
+          <div><div class="kpi-label">Master Admin</div><div class="kpi-value">${adminCount}</div><div class="kpi-meta">Akses penuh &amp; Backup</div></div>
+          <div class="kpi-icon" style="background:var(--gold-soft);color:var(--gold);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
         </div>
       </div>
 
@@ -2174,6 +2243,7 @@
             <label>Peran Akun *</label>
             <select class="select" name="role">
               <option value="user" ${u.role === "user" ? "selected" : ""}>User (Guru PAK-BP)</option>
+              <option value="pengawas" ${u.role === "pengawas" ? "selected" : ""}>Pengawas (Baca Saja)</option>
               <option value="admin" ${u.role === "admin" ? "selected" : ""}>Master Admin</option>
             </select>
           </div>
@@ -2230,8 +2300,36 @@
   }
 
   // ==================== LOGIN SCREEN CONTROLLER ====================
+  function setAuthScreenMode(mode) {
+    authScreenMode = mode === "register" ? "register" : "login";
+    const isReg = authScreenMode === "register";
+    const loginForm = document.getElementById("loginForm");
+    const regForm = document.getElementById("registerForm");
+    const roleTabs = document.getElementById("loginRoleTabs");
+    const demoBox = document.getElementById("loginDemoBox");
+    const titleEl = document.getElementById("loginCardTitle");
+    const subEl = document.getElementById("loginCardSubtitle");
+    const btnLoginMode = document.getElementById("btnModeLogin");
+    const btnRegMode = document.getElementById("btnModeRegister");
+    const errEl = document.getElementById("loginError");
+    const okEl = document.getElementById("loginSuccess");
+
+    if (loginForm) loginForm.style.display = isReg ? "none" : "flex";
+    if (regForm) regForm.style.display = isReg ? "flex" : "none";
+    if (roleTabs) roleTabs.style.display = isReg ? "none" : "grid";
+    if (demoBox) demoBox.style.display = isReg ? "none" : "block";
+    if (titleEl) titleEl.textContent = isReg ? "Daftar Akun Baru" : "Masuk ke Aplikasi";
+    if (subEl) subEl.textContent = isReg
+      ? "Buat akun User (Guru) atau Pengawas baru"
+      : "Pilih jenis akun dan masukkan kredensial Anda";
+    if (btnLoginMode) btnLoginMode.classList.toggle("active", !isReg);
+    if (btnRegMode) btnRegMode.classList.toggle("active", isReg);
+    if (errEl) errEl.style.display = "none";
+    if (okEl && isReg) okEl.style.display = "none";
+  }
+
   function setLoginRole(role) {
-    selectedLoginRole = role === "admin" ? "admin" : "user";
+    selectedLoginRole = role === "admin" ? "admin" : role === "pengawas" ? "pengawas" : "user";
     document.querySelectorAll("#loginRoleTabs .login-role-tab").forEach(tab => {
       const active = tab.dataset.loginRole === selectedLoginRole;
       tab.classList.toggle("active", active);
@@ -2240,14 +2338,17 @@
     const submitBtn = document.getElementById("loginSubmitBtn");
     const roleHint = document.getElementById("loginRoleHint");
     if (submitBtn) {
-      submitBtn.textContent = selectedLoginRole === "admin"
-        ? "Masuk sebagai Master Admin"
+      submitBtn.textContent =
+        selectedLoginRole === "admin" ? "Masuk sebagai Master Admin"
+        : selectedLoginRole === "pengawas" ? "Masuk sebagai Pengawas"
         : "Masuk sebagai User (Guru)";
       submitBtn.classList.toggle("admin-mode", selectedLoginRole === "admin");
+      submitBtn.classList.toggle("pengawas-mode", selectedLoginRole === "pengawas");
     }
     if (roleHint) {
-      roleHint.textContent = selectedLoginRole === "admin"
-        ? "Akses Penuh & Kelola Pengguna"
+      roleHint.textContent =
+        selectedLoginRole === "admin" ? "Akses Penuh & Backup"
+        : selectedLoginRole === "pengawas" ? "Hanya Baca (Read-Only)"
         : "Akses Perangkat Guru";
     }
     const errEl = document.getElementById("loginError");
@@ -2256,12 +2357,16 @@
 
   function showLoginScreen() {
     syncBrandLogos();
+    document.body.classList.remove("pengawas-mode", "pengawas-blurred");
     const loginScreen = document.getElementById("loginScreen");
     const appShell = document.getElementById("appShell");
     if (loginScreen) loginScreen.style.display = "flex";
     if (appShell) appShell.style.display = "none";
     const errEl = document.getElementById("loginError");
+    const okEl = document.getElementById("loginSuccess");
     if (errEl) errEl.style.display = "none";
+    if (okEl) okEl.style.display = "none";
+    setAuthScreenMode("login");
     setLoginRole(selectedLoginRole);
   }
 
@@ -2272,11 +2377,13 @@
     if (loginScreen) loginScreen.style.display = "none";
     if (appShell) appShell.style.display = "flex";
     if (ui.page === "users" && !isAdmin()) ui.page = "dashboard";
+    if (ui.page === "identitas" && isPengawas()) ui.page = "dashboard";
     navigate(ui.page);
   }
 
   // ==================== MODALS (CRUD) ====================
   function openCpUmumModal() {
+    if (blockIfPengawas("edit CP")) return;
     openModal(
       "Edit CP Umum & Rasional Fase D",
       `
@@ -2313,6 +2420,7 @@
   }
 
   function openSubCpModal(elId, subId) {
+    if (blockIfPengawas("edit CP")) return;
     const el = state.elemen.find(e => e.id === elId);
     const sub = el && el.subelemen.find(s => s.id === subId);
     if (!el || !sub) return;
@@ -2347,6 +2455,7 @@
   }
 
   function openTpModal(existingTp) {
+    if (blockIfPengawas("tambah/edit TP")) return;
     const isEdit = !!existingTp;
     const tp = existingTp || {
       id: "tp-" + ui.grade + "-" + Date.now(),
@@ -2484,6 +2593,7 @@
   }
 
   function openKktpModal(tpId) {
+    if (blockIfPengawas("edit KKTP")) return;
     const tp = state.tpList.find(t => t.id === tpId);
     if (!tp) return;
     const k = ensureKktp(tp);
@@ -2560,6 +2670,7 @@
   let pendingUploadTarget = null;
 
   async function handleDocUpload(file, target) {
+    if (blockIfPengawas("upload dokumen")) return;
     if (!window.SIPAK_IMPORTER) {
       alert("Modul pembaca dokumen belum termuat.");
       return;
@@ -3083,6 +3194,7 @@
   }
 
   function exportWord() {
+    if (blockIfPengawas("unduh Word")) return;
     const id = state.identity;
     const { title, tableHtml } = buildExportTableHtml();
     const html = `
@@ -3125,6 +3237,7 @@
   }
 
   function exportExcel() {
+    if (blockIfPengawas("unduh Excel")) return;
     const id = state.identity;
     const { title, tableHtml } = buildExportTableHtml();
     const html = `
@@ -3146,6 +3259,10 @@
   }
 
   function exportJsonBackup() {
+    if (!isAdmin()) {
+      showToast("Akses ditolak: Cadangan & Pulihkan Data hanya untuk Master Admin.");
+      return;
+    }
     const stamp = new Date().toISOString().slice(0, 10);
     downloadBlob(JSON.stringify(state, null, 2), `backup-siap-pak-smp-${stamp}.json`, "application/json");
     showToast("Backup JSON berhasil diunduh.");
@@ -3156,6 +3273,7 @@
     // Upload Word/PDF trigger buttons (CP, TP, ATP, KKTP)
     document.querySelectorAll("[data-upload-doc]").forEach(btn => {
       btn.onclick = () => {
+        if (blockIfPengawas("upload dokumen")) return;
         pendingUploadTarget = btn.dataset.uploadDoc;
         const inp = document.getElementById("docUploadInput");
         if (inp) {
@@ -3225,6 +3343,7 @@
 
     document.querySelectorAll("[data-del-tp]").forEach(btn => {
       btn.onclick = () => {
+        if (blockIfPengawas("hapus TP")) return;
         const tp = state.tpList.find(t => t.id === btn.dataset.delTp);
         if (!tp) return;
         if (!confirm(`Hapus Tujuan Pembelajaran "${tp.code} — ${tp.bab}"?`)) return;
@@ -3241,6 +3360,7 @@
     // ATP reorder events
     document.querySelectorAll("[data-move-tp]").forEach(btn => {
       btn.onclick = () => {
+        if (blockIfPengawas("ubah urutan ATP")) return;
         const [id, dirStr] = btn.dataset.moveTp.split("|");
         const dir = Number(dirStr);
         const tp = state.tpList.find(t => t.id === id);
@@ -3271,6 +3391,7 @@
     });
     document.querySelectorAll("[data-toggle-desk]").forEach(btn => {
       btn.onclick = () => {
+        if (blockIfPengawas("ubah status KKTP")) return;
         const [tpId, idxStr] = btn.dataset.toggleDesk.split("|");
         const k = state.kktp[tpId];
         if (!k) return;
@@ -3284,6 +3405,7 @@
     // Prota inline JP edit
     document.querySelectorAll("[data-prota-jp]").forEach(inp => {
       inp.onchange = () => {
+        if (blockIfPengawas("ubah alokasi JP")) return;
         const tp = state.tpList.find(t => t.id === inp.dataset.protaJp);
         if (!tp) return;
         tp.jp = Math.max(1, Math.min(24, Number(inp.value) || 2));
@@ -3316,6 +3438,7 @@
 
     document.querySelectorAll("[data-cell-tp]").forEach(cell => {
       cell.onclick = () => {
+        if (blockIfPengawas("ubah jadwal Prosem")) return;
         const tpId = cell.dataset.cellTp;
         const wkKey = cell.dataset.cellWk;
         const { schedule } = ensureProsemStructures(ui.grade, ui.semester);
@@ -3333,6 +3456,7 @@
     const btnAuto = document.getElementById("btnAutoProsem");
     if (btnAuto) {
       btnAuto.onclick = () => {
+        if (blockIfPengawas("distribusi Prosem")) return;
         const key = getProsemKey(ui.grade, ui.semester);
         const { weeks } = ensureProsemStructures(ui.grade, ui.semester);
         const jpPerWeek = Number(state.identity.alokasiMinggu) || 2;
@@ -3347,6 +3471,7 @@
     const btnClear = document.getElementById("btnClearProsem");
     if (btnClear) {
       btnClear.onclick = () => {
+        if (blockIfPengawas("kosongkan Prosem")) return;
         if (!confirm(`Kosongkan seluruh jadwal Prosem Kelas ${GRADE_ROMAN[ui.grade]} Semester ${ui.semester}?`)) return;
         state.prosemSchedule[getProsemKey(ui.grade, ui.semester)] = {};
         saveState("Jadwal Prosem dikosongkan.");
@@ -3359,6 +3484,7 @@
     if (idForm) {
       idForm.onsubmit = (e) => {
         e.preventDefault();
+        if (blockIfPengawas("simpan identitas")) return;
         const fd = new FormData(idForm);
         state.identity = {
           ...state.identity,
@@ -3440,7 +3566,13 @@
     if (btnBkp2) btnBkp2.onclick = exportJsonBackup;
 
     const btnRestore = document.getElementById("btnRestoreJson");
-    if (btnRestore) btnRestore.onclick = () => document.getElementById("jsonImportInput").click();
+    if (btnRestore) btnRestore.onclick = () => {
+      if (!isAdmin()) {
+        showToast("Akses ditolak: Pulihkan Data hanya untuk Master Admin.");
+        return;
+      }
+      document.getElementById("jsonImportInput").click();
+    };
 
     const btnReset = document.getElementById("btnResetDefault");
     if (btnReset) {
@@ -3542,7 +3674,10 @@
     });
 
     const btnPrintModul = document.getElementById("btnPrintModul");
-    if (btnPrintModul) btnPrintModul.onclick = () => window.print();
+    if (btnPrintModul) btnPrintModul.onclick = () => {
+      if (blockIfPengawas("cetak dokumen")) return;
+      window.print();
+    };
 
     const btnWordModul = document.getElementById("btnWordModul");
     if (btnWordModul) btnWordModul.onclick = () => exportWord();
@@ -3550,6 +3685,7 @@
     const btnRegenModul = document.getElementById("btnRegenModul");
     if (btnRegenModul) {
       btnRegenModul.onclick = () => {
+        if (blockIfPengawas("buat ulang Modul Ajar")) return;
         const tp = state.tpList.find(t => t.id === ui.modulTpId);
         if (!tp) return;
         if (!confirm(`Buat ulang Modul Ajar "${tp.code} — ${tp.bab}" dari data CP/TP terbaru? Perubahan manual pada modul ini akan ditimpa.`)) return;
@@ -3564,6 +3700,7 @@
     if (modulForm) {
       modulForm.onsubmit = (e) => {
         e.preventDefault();
+        if (blockIfPengawas("simpan Modul Ajar")) return;
         const tp = state.tpList.find(t => t.id === ui.modulTpId);
         if (!tp) return;
         const fd = new FormData(modulForm);
@@ -3654,6 +3791,7 @@
 
     document.getElementById("btnPrintPdf").addEventListener("click", () => {
       expMenu.classList.remove("open");
+      if (blockIfPengawas("cetak / simpan PDF")) return;
       window.print();
     });
     document.getElementById("btnExportWord").addEventListener("click", () => {
@@ -3674,7 +3812,7 @@
     if (logoInput) {
       logoInput.addEventListener("change", (e) => {
         const file = e.target.files[0];
-        if (!file) return;
+        if (!file || blockIfPengawas("upload logo")) return;
         e.target.value = "";
         resizeImageFile(
           file,
@@ -3695,7 +3833,7 @@
     if (photoInput) {
       photoInput.addEventListener("change", (e) => {
         const file = e.target.files[0];
-        if (!file || !currentSession) return;
+        if (!file || !currentSession || blockIfPengawas("upload foto")) return;
         e.target.value = "";
         resizeImageFile(
           file,
@@ -3721,17 +3859,22 @@
     if (docInput) {
       docInput.addEventListener("change", (e) => {
         const file = e.target.files[0];
-        if (!file || !pendingUploadTarget) return;
+        if (!file || !pendingUploadTarget || blockIfPengawas("upload dokumen")) return;
         const target = pendingUploadTarget;
         e.target.value = "";
         handleDocUpload(file, target);
       });
     }
 
-    // JSON Import
+    // JSON Import (Master Admin only)
     document.getElementById("jsonImportInput").addEventListener("change", (e) => {
       const file = e.target.files[0];
+      e.target.value = "";
       if (!file) return;
+      if (!isAdmin()) {
+        showToast("Akses ditolak: Pulihkan Data hanya untuk Master Admin.");
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
         try {
@@ -3747,7 +3890,6 @@
         }
       };
       reader.readAsText(file);
-      e.target.value = "";
     });
 
     // Modal close
@@ -3759,7 +3901,80 @@
       if (e.key === "Escape") closeModal();
     });
 
-    // Login screen bindings
+    // Pengawas Read-Only & Deterrent Guards (Copy / Cut / Context Menu / PrintScreen / DevTools / Blur Shield)
+    function triggerPengawasShield(msg) {
+      if (!isPengawas()) return;
+      const msgEl = document.getElementById("pengawasShieldMsg");
+      if (msgEl && msg) msgEl.textContent = msg;
+      document.body.classList.add("pengawas-blurred");
+    }
+
+    const resumeBtn = document.getElementById("btnResumePengawasView");
+    if (resumeBtn) {
+      resumeBtn.addEventListener("click", () => {
+        document.body.classList.remove("pengawas-blurred");
+      });
+    }
+
+    ["copy", "cut", "contextmenu", "dragstart", "selectstart"].forEach(evtName => {
+      document.addEventListener(evtName, (e) => {
+        if (!isPengawas()) return;
+        e.preventDefault();
+        if (evtName === "copy" || evtName === "cut" || evtName === "contextmenu") {
+          showToast("Akun Pengawas hanya dapat membaca (salin/klik kanan dinonaktifkan).");
+        }
+      });
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (!isPengawas()) return;
+      const key = String(e.key || "").toLowerCase();
+      const ctrlOrMeta = e.ctrlKey || e.metaKey;
+      // PrintScreen / Screenshot attempts
+      if (e.key === "PrintScreen" || e.keyCode === 44) {
+        e.preventDefault();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText("").catch(() => {});
+        }
+        triggerPengawasShield("Tangkapan layar (PrintScreen) diblokir untuk akun Pengawas. Klik tombol di bawah untuk melanjutkan membaca.");
+        return;
+      }
+      // Snipping tool / screenshot shortcuts (Win+Shift+S, Cmd+Shift+3/4/5)
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && ["s", "3", "4", "5"].includes(key)) {
+        e.preventDefault();
+        triggerPengawasShield("Kombinasi tangkapan layar terdeteksi dan dibatasi pada mode Pengawas.");
+        return;
+      }
+      // Copy / Cut / Save / Print / Select All / View Source / DevTools
+      if (
+        (ctrlOrMeta && ["c", "x", "p", "s", "u", "a"].includes(key)) ||
+        e.key === "F12" ||
+        (ctrlOrMeta && e.shiftKey && ["i", "j", "c"].includes(key))
+      ) {
+        e.preventDefault();
+        showToast("Tindakan ini dinonaktifkan pada mode Pengawas (Hanya Baca).");
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      if (isPengawas()) {
+        triggerPengawasShield("Tampilan disembunyikan sementara saat jendela tidak aktif (perlindungan mode Pengawas).");
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (isPengawas() && document.hidden) {
+        triggerPengawasShield("Tampilan disembunyikan sementara saat tab tidak aktif (perlindungan mode Pengawas).");
+      }
+    });
+
+    // Login screen bindings & Self-Registration toggle
+    const btnModeLogin = document.getElementById("btnModeLogin");
+    const btnModeRegister = document.getElementById("btnModeRegister");
+    const btnBackToLogin = document.getElementById("btnBackToLogin");
+    if (btnModeLogin) btnModeLogin.addEventListener("click", () => setAuthScreenMode("login"));
+    if (btnModeRegister) btnModeRegister.addEventListener("click", () => setAuthScreenMode("register"));
+    if (btnBackToLogin) btnBackToLogin.addEventListener("click", () => setAuthScreenMode("login"));
+
     document.querySelectorAll("#loginRoleTabs .login-role-tab").forEach(tab => {
       tab.addEventListener("click", () => setLoginRole(tab.dataset.loginRole));
     });
@@ -3775,18 +3990,67 @@
     const demoUserBtn = document.getElementById("btnFillDemoUser");
     if (demoUserBtn) {
       demoUserBtn.addEventListener("click", () => {
+        setAuthScreenMode("login");
         setLoginRole("user");
         document.getElementById("loginUsername").value = "guru";
         document.getElementById("loginPassword").value = "guru123";
       });
     }
 
+    const demoPengawasBtn = document.getElementById("btnFillDemoPengawas");
+    if (demoPengawasBtn) {
+      demoPengawasBtn.addEventListener("click", () => {
+        setAuthScreenMode("login");
+        setLoginRole("pengawas");
+        document.getElementById("loginUsername").value = "pengawas";
+        document.getElementById("loginPassword").value = "pengawas123";
+      });
+    }
+
     const demoAdminBtn = document.getElementById("btnFillDemoAdmin");
     if (demoAdminBtn) {
       demoAdminBtn.addEventListener("click", () => {
+        setAuthScreenMode("login");
         setLoginRole("admin");
         document.getElementById("loginUsername").value = "admin";
         document.getElementById("loginPassword").value = "admin123";
+      });
+    }
+
+    const registerForm = document.getElementById("registerForm");
+    if (registerForm) {
+      registerForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const errEl = document.getElementById("loginError");
+        const okEl = document.getElementById("loginSuccess");
+        const nama = document.getElementById("regNama").value.trim();
+        const username = document.getElementById("regUsername").value.trim();
+        const role = document.getElementById("regRole").value;
+        const email = document.getElementById("regEmail").value.trim();
+        const sekolah = document.getElementById("regSekolah").value.trim();
+        const password = document.getElementById("regPassword").value;
+        const confirmPassword = document.getElementById("regConfirm").value;
+
+        const res = window.SIAP_AUTH.registerUser({
+          username, nama, email, sekolah, password, confirmPassword, role
+        });
+        if (!res.ok) {
+          errEl.textContent = res.message;
+          errEl.style.display = "block";
+          if (okEl) okEl.style.display = "none";
+          return;
+        }
+        errEl.style.display = "none";
+        registerForm.reset();
+        setAuthScreenMode("login");
+        setLoginRole(res.user.role);
+        document.getElementById("loginUsername").value = res.user.username;
+        document.getElementById("loginPassword").value = "";
+        if (okEl) {
+          okEl.textContent = `Pendaftaran berhasil! Silakan masuk dengan username "${res.user.username}" dan kata sandi yang baru dibuat.`;
+          okEl.style.display = "block";
+        }
+        showToast(`Akun "${res.user.username}" berhasil didaftarkan!`);
       });
     }
 
@@ -3798,6 +4062,8 @@
         const p = document.getElementById("loginPassword").value;
         const remember = document.getElementById("loginRemember").checked;
         const errEl = document.getElementById("loginError");
+        const okEl = document.getElementById("loginSuccess");
+        if (okEl) okEl.style.display = "none";
         const res = window.SIAP_AUTH.login(u, p, selectedLoginRole, remember);
         if (!res.ok) {
           errEl.textContent = res.message;
