@@ -1,0 +1,3835 @@
+/* ============================================================
+   SIAP-PAK-SMP — Main Application Logic
+   Single-page app with template auth (User & Master Admin),
+   localStorage persistence, full CRUD, Word/PDF auto-reader,
+   ATP ordering, 3-mode KKTP, Prota, interactive Prosem grid,
+   and Print/PDF, Word (.doc), Excel (.xls), JSON exports.
+   ============================================================ */
+
+(function () {
+  const STORAGE_KEY = "siap_pak_smp_state_v1";
+  const LEGACY_STORAGE_KEY = "sipak_smp_state_v1";
+
+  const PAGE_META = {
+    dashboard: { title: "Beranda", crumb: "SIAP-PAK-SMP • Administrasi PAK & Budi Pekerti • Fase D (Kelas VII, VIII, IX)" },
+    cp:        { title: "Capaian Pembelajaran (CP)", crumb: "BSKAP No. 032/H/KR/2024 • Fase D • 4 Elemen & 10 Subelemen" },
+    tp:        { title: "Tujuan Pembelajaran (TP)", crumb: "Kelola TP per Kelas, Semester, Elemen, dan Alokasi JP" },
+    atp:       { title: "Alur Tujuan Pembelajaran (ATP)", crumb: "Pengurutan Alur TP, Indikator, Asesmen, dan Akumulasi JP" },
+    kktp:      { title: "KKTP (Kriteria Ketercapaian)", crumb: "Rubrik 4 Level, Deskripsi Kriteria, dan Interval Nilai" },
+    modul:     { title: "Modul Ajar (Pembelajaran Mendalam)", crumb: "Format Terbaru Kemendikdasmen • 8 DPL • Memahami, Mengaplikasi, Merefleksi" },
+    prota:     { title: "Program Tahunan (Prota)", crumb: "Pemetaan Otomatis Tujuan Pembelajaran & Alokasi Waktu Tahunan" },
+    prosem:    { title: "Program Semester (Prosem)", crumb: "Matriks Distribusi Pekan Efektif & JP per Semester" },
+    users:     { title: "Kelola Pengguna", crumb: "Panel Master Admin • Akun User (Guru) & Master Admin" },
+    identitas: { title: "Identitas Sekolah & Backup", crumb: "Kop Surat, Tanda Tangan Dokumen, dan Cadangan Data" }
+  };
+
+  const GRADE_ROMAN = { 7: "VII", 8: "VIII", 9: "IX" };
+  const WEEK_STATUS_LABELS = {
+    efektif: { label: "Efektif", short: "", cls: "efektif" },
+    sts:     { label: "STS", short: "STS", cls: "sts" },
+    sas:     { label: "SAS/SAT", short: "SAS", cls: "sas" },
+    us:      { label: "Ujian Skl", short: "US", cls: "us" },
+    libur:   { label: "Libur/Non", short: "LBR", cls: "libur" }
+  };
+  const WEEK_STATUS_ORDER = ["efektif", "sts", "sas", "us", "libur"];
+
+  // UI state
+  const ui = {
+    page: "dashboard",
+    grade: 7,
+    semester: 1,
+    tpSemesterFilter: "all",
+    tpElemenFilter: "all",
+    tpSearch: "",
+    cpElemenFilter: "all",
+    cpSearch: "",
+    kktpMode: "rubrik", // 'rubrik' | 'deskripsi' | 'interval'
+    kktpSemesterFilter: "all",
+    modulTpId: null,
+    modulTab: "preview", // 'preview' | 'edit'
+    modulSemesterFilter: "all",
+    modulSearch: "",
+    prosemShowCalendar: false
+  };
+
+  let state = loadState();
+  let currentSession = null;
+  let selectedLoginRole = "user";
+
+  function isAdmin() {
+    return !!(currentSession && currentSession.role === "admin");
+  }
+
+  // ==================== STORAGE ====================
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.tpList && parsed.elemen && parsed.identity) {
+          return parsed;
+        }
+      }
+    } catch (e) {
+      console.warn("Gagal memuat state:", e);
+    }
+    return window.SIPAK_DATA.buildDefaultState();
+  }
+
+  function saveState(toastMsg) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn("Gagal menyimpan state:", e);
+    }
+    updateSidebarSummary();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  // ==================== HELPERS ====================
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getElemenById(id) {
+    return state.elemen.find(e => e.id === id) || state.elemen[0];
+  }
+
+  function getGradeTps(grade, semester) {
+    return state.tpList
+      .filter(t => t.grade === grade && (semester == null || t.semester === semester))
+      .sort((a, b) => a.semester - b.semester || a.order - b.order);
+  }
+
+  function sumJp(list) {
+    return list.reduce((acc, t) => acc + (Number(t.jp) || 0), 0);
+  }
+
+  function getProsemKey(grade, sem) {
+    return `${grade}-${sem}`;
+  }
+
+  function ensureProsemStructures(grade, sem) {
+    const key = getProsemKey(grade, sem);
+    if (!state.prosemWeeks[key]) {
+      state.prosemWeeks[key] = window.SIPAK_DATA.createDefaultWeekStatus(grade, sem);
+    }
+    if (!state.prosemSchedule[key]) {
+      state.prosemSchedule[key] = {};
+    }
+    return {
+      weeks: state.prosemWeeks[key],
+      schedule: state.prosemSchedule[key]
+    };
+  }
+
+  function ensureKktp(tp) {
+    if (!state.kktp[tp.id]) {
+      state.kktp[tp.id] = window.SIPAK_DATA.buildDefaultKktpForTp(tp);
+    }
+    return state.kktp[tp.id];
+  }
+
+  function ensureModul(tp) {
+    if (!state.modulAjar) state.modulAjar = {};
+    if (!state.modulAjar[tp.id] && window.SIAP_MODUL) {
+      state.modulAjar[tp.id] = window.SIAP_MODUL.buildDefaultModulForTp(tp, state);
+    }
+    return state.modulAjar[tp.id];
+  }
+
+  function countEffectiveWeeks(grade, sem) {
+    const { weeks } = ensureProsemStructures(grade, sem);
+    const months = window.SIPAK_DATA.PROSEM_MONTHS[sem];
+    let count = 0;
+    months.forEach(m => {
+      for (let w = 1; w <= m.weeks; w++) {
+        if ((weeks[`${m.key}-${w}`] || "efektif") === "efektif") count++;
+      }
+    });
+    return count;
+  }
+
+  function getScheduledJpForTp(tp) {
+    const { schedule } = ensureProsemStructures(tp.grade, tp.semester);
+    const row = schedule[tp.id] || {};
+    return Object.values(row).reduce((a, b) => a + (Number(b) || 0), 0);
+  }
+
+  function showToast(msg) {
+    const container = document.getElementById("toastContainer");
+    const el = document.createElement("div");
+    el.className = "toast";
+    el.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#F3D27D" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg><span>${esc(msg)}</span>`;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 0.25s ease";
+      setTimeout(() => el.remove(), 260);
+    }, 2600);
+  }
+
+  function openModal(title, bodyHtml, footerHtml, wide = false) {
+    document.getElementById("modalTitle").textContent = title;
+    document.getElementById("modalBody").innerHTML = bodyHtml;
+    document.getElementById("modalFooter").innerHTML = footerHtml;
+    const modalEl = document.querySelector("#modalBackdrop .modal");
+    if (modalEl) modalEl.classList.toggle("modal-wide", !!wide);
+    document.getElementById("modalBackdrop").classList.add("open");
+  }
+
+  function closeModal() {
+    document.getElementById("modalBackdrop").classList.remove("open");
+    const modalEl = document.querySelector("#modalBackdrop .modal");
+    if (modalEl) modalEl.classList.remove("modal-wide");
+  }
+
+  function uploadBtnHtml(target) {
+    return `
+      <button class="btn btn-sm btn-upload no-print" data-upload-doc="${target}" title="Baca otomatis file Word (.docx/.doc) atau PDF (.pdf)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span>Upload Word / PDF</span>
+      </button>
+    `;
+  }
+
+  const DEFAULT_BRAND_SVG = `
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v9"/>
+      <path d="M9 6h6"/>
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H12v4H6.5a2.5 2.5 0 0 1-2.5-1.5z"/>
+      <path d="M20 19.5A2.5 2.5 0 0 0 17.5 17H12v4h5.5a2.5 2.5 0 0 0 2.5-1.5z"/>
+      <path d="M4 19.5V13a2 2 0 0 1 2-2h6"/>
+      <path d="M20 19.5V13a2 2 0 0 0-2-2h-6"/>
+    </svg>
+  `;
+
+  function getInitials(name) {
+    const parts = String(name || "U").trim().replace(/,.*$/, "").split(/\s+/).filter(Boolean);
+    if (!parts.length) return "U";
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+
+  function isValidNpsn(npsn) {
+    return /^\d{8}$/.test(String(npsn || "").trim());
+  }
+
+  function isSafeImgSrc(src) {
+    const s = String(src || "").trim();
+    return /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/i.test(s) || /^https?:\/\//i.test(s);
+  }
+
+  function syncBrandLogos() {
+    const logo = state.identity && state.identity.logoSekolah;
+    const validLogo = logo && isSafeImgSrc(logo) ? logo : "";
+    ["sbBrandMark", "loginBrandMark"].forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (validLogo) {
+        el.classList.add("has-logo");
+        el.innerHTML = `<img class="brand-logo-img" src="${esc(validLogo)}" alt="Logo Sekolah">`;
+      } else {
+        el.classList.remove("has-logo");
+        el.innerHTML = DEFAULT_BRAND_SVG;
+      }
+    });
+  }
+
+  function renderAvatarInner(foto, nama) {
+    if (foto && isSafeImgSrc(foto)) {
+      return `<img src="${esc(foto)}" alt="${esc(nama || "Foto pengguna")}">`;
+    }
+    return esc(getInitials(nama));
+  }
+
+  function resizeImageFile(file, maxSize, squareCrop, callback, onError) {
+    if (!file) return;
+    if (file.type === "image/svg+xml" && !squareCrop) {
+      if (file.size > 120 * 1024) {
+        onError("Ukuran file SVG maksimal 120 KB.");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => callback(String(reader.result));
+      reader.onerror = () => onError("Gagal membaca file gambar.");
+      reader.readAsDataURL(file);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        let w, h, sx = 0, sy = 0, sw = img.width, sh = img.height;
+        if (squareCrop) {
+          const minSide = Math.min(img.width, img.height);
+          sx = (img.width - minSide) / 2;
+          sy = (img.height - minSide) / 2;
+          sw = minSide;
+          sh = minSide;
+          w = maxSize;
+          h = maxSize;
+        } else {
+          const ratio = Math.min(maxSize / img.width, maxSize / img.height, 1);
+          w = Math.max(1, Math.round(img.width * ratio));
+          h = Math.max(1, Math.round(img.height * ratio));
+        }
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+        const out = squareCrop
+          ? canvas.toDataURL("image/jpeg", 0.85)
+          : canvas.toDataURL("image/png");
+        callback(out);
+      };
+      img.onerror = () => onError("File gambar tidak valid atau rusak.");
+      img.src = reader.result;
+    };
+    reader.onerror = () => onError("Gagal membaca file gambar.");
+    reader.readAsDataURL(file);
+  }
+
+  function updateSidebarSummary() {
+    const id = state.identity;
+    syncBrandLogos();
+    const rolePill = document.getElementById("sbRolePill");
+    const navUsers = document.getElementById("navUsersItem");
+    if (rolePill) {
+      const admin = isAdmin();
+      rolePill.textContent = admin ? "MASTER ADMIN" : "USER • GURU";
+      rolePill.classList.toggle("is-admin", admin);
+    }
+    if (navUsers) {
+      navUsers.style.display = isAdmin() ? "flex" : "none";
+    }
+    const displayName = (currentSession && currentSession.nama) || id.namaGuru || "Guru PAK-BP";
+    const displaySchool = (currentSession && currentSession.sekolah) || id.sekolah || "Sekolah";
+    const avatarEl = document.getElementById("sbUserAvatar");
+    if (avatarEl) {
+      avatarEl.innerHTML = renderAvatarInner(currentSession && currentSession.foto, displayName);
+    }
+    document.getElementById("sbTeacherName").textContent = displayName;
+    document.getElementById("sbSchoolName").textContent = displaySchool;
+    document.getElementById("sbYear").textContent = `TA ${id.tahunAjaran || "-"}`;
+    const badge = document.getElementById("navTpCount");
+    if (badge) badge.textContent = getGradeTps(ui.grade).length;
+  }
+
+  // ==================== PRINT KOP SURAT & SIGNATURE ====================
+  function renderPrintHeader(docTitle, subtitle) {
+    const id = state.identity;
+    const hasLogo = id.logoSekolah && isSafeImgSrc(id.logoSekolah);
+    return `
+      <div class="print-only kop-surat">
+        <div class="${hasLogo ? "kop-with-logo" : ""}">
+          ${hasLogo ? `<img class="kop-logo-img" src="${esc(id.logoSekolah)}" alt="Logo Sekolah">` : ""}
+          <div class="kop-text">
+            <div class="kop-instansi">${esc(id.instansi)}</div>
+            <div class="kop-instansi">${esc(id.dinas)}</div>
+            <div class="kop-sekolah">${esc(id.sekolah)}</div>
+            <div class="kop-alamat">${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</div>
+          </div>
+        </div>
+      </div>
+      <div class="print-only doc-title-print">
+        <h2>${esc(docTitle)}</h2>
+        <p>${esc(subtitle || id.mapel)}</p>
+      </div>
+      <div class="print-only doc-meta-print">
+        <div><span>Satuan Pendidikan</span>: ${esc(id.sekolah)}</div>
+        <div><span>Tahun Ajaran</span>: ${esc(id.tahunAjaran)}</div>
+        <div><span>Mata Pelajaran</span>: ${esc(id.mapel)}</div>
+        <div><span>Kelas / Fase</span>: Kelas ${GRADE_ROMAN[ui.grade]} (${ui.grade}) / Fase D</div>
+        <div><span>Guru Pengampu</span>: ${esc(id.namaGuru)}</div>
+        <div><span>Alokasi Waktu</span>: ${esc(id.alokasiMinggu)} JP / Minggu (+${esc(id.p5Minggu)} JP P5)</div>
+      </div>
+    `;
+  }
+
+  function renderPrintSignature() {
+    const id = state.identity;
+    return `
+      <div class="print-only ttd-block">
+        <div class="ttd-col">
+          <div>Mengetahui,</div>
+          <div>Kepala Sekolah</div>
+          <div class="ttd-space"></div>
+          <div class="ttd-name">${esc(id.kepalaSekolah)}</div>
+          <div>NIP. ${esc(id.nipKepsek || "-")}</div>
+        </div>
+        <div class="ttd-col">
+          <div>${esc(id.kota)}, ${esc(id.tanggalTtd)}</div>
+          <div>Guru Mata Pelajaran</div>
+          <div class="ttd-space"></div>
+          <div class="ttd-name">${esc(id.namaGuru)}</div>
+          <div>NIP. ${esc(id.nipGuru || "-")}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==================== NAVIGATION & HEADER ====================
+  function navigate(page) {
+    if (page === "users" && !isAdmin()) {
+      showToast("Halaman Kelola Pengguna hanya untuk Master Admin.");
+      return;
+    }
+    ui.page = page;
+    document.querySelectorAll("#sidebarNav .nav-item").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.page === page);
+    });
+    const meta = PAGE_META[page] || PAGE_META.dashboard;
+    document.getElementById("pageHeading").textContent = meta.title;
+    document.getElementById("pageCrumb").textContent = meta.crumb;
+    document.getElementById("sidebar").classList.remove("open");
+    document.getElementById("sidebarOverlay").classList.remove("open");
+    renderCurrentPage();
+  }
+
+  function renderCurrentPage() {
+    updateSidebarSummary();
+    const container = document.getElementById("appContent");
+    switch (ui.page) {
+      case "dashboard": container.innerHTML = viewDashboard(); break;
+      case "cp":        container.innerHTML = viewCP(); break;
+      case "tp":        container.innerHTML = viewTP(); break;
+      case "atp":       container.innerHTML = viewATP(); break;
+      case "kktp":      container.innerHTML = viewKKTP(); break;
+      case "modul":     container.innerHTML = viewModulAjar(); break;
+      case "prota":     container.innerHTML = viewProta(); break;
+      case "prosem":    container.innerHTML = viewProsem(); break;
+      case "users":     container.innerHTML = isAdmin() ? viewUsers() : viewDashboard(); break;
+      case "identitas": container.innerHTML = viewIdentitas(); break;
+      default:          container.innerHTML = viewDashboard();
+    }
+    bindPageEvents();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  // ==================== VIEW 1: DASHBOARD ====================
+  function viewDashboard() {
+    const id = state.identity;
+    const allTps = state.tpList;
+    const gradeTps = getGradeTps(ui.grade);
+    const gradeJp = sumJp(gradeTps);
+    const s1Tps = gradeTps.filter(t => t.semester === 1);
+    const s2Tps = gradeTps.filter(t => t.semester === 2);
+
+    const s1Sched = s1Tps.reduce((sum, tp) => sum + getScheduledJpForTp(tp), 0);
+    const s2Sched = s2Tps.reduce((sum, tp) => sum + getScheduledJpForTp(tp), 0);
+    const totalSched = s1Sched + s2Sched;
+    const pctProsem = gradeJp > 0 ? Math.min(100, Math.round((totalSched / gradeJp) * 100)) : 0;
+
+    const totalSub = state.elemen.reduce((a, e) => a + e.subelemen.length, 0);
+
+    // JP distribution per Elemen for active grade
+    const elemenBars = state.elemen.map(el => {
+      const jp = sumJp(gradeTps.filter(t => t.elemenId === el.id));
+      const count = gradeTps.filter(t => t.elemenId === el.id).length;
+      const pct = gradeJp > 0 ? Math.round((jp / gradeJp) * 100) : 0;
+      return `
+        <div class="bar-row">
+          <div class="bar-meta">
+            <span>${esc(el.nama)} <span style="color:var(--ink-muted);font-weight:500;">(${count} TP)</span></span>
+            <span>${jp} JP (${pct}%)</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:${pct}%;background:${el.color};"></div>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    // Grade comparison rows
+    const gradeRows = [7, 8, 9].map(g => {
+      const ts = getGradeTps(g);
+      const t1 = ts.filter(t => t.semester === 1);
+      const t2 = ts.filter(t => t.semester === 2);
+      const w1 = countEffectiveWeeks(g, 1);
+      const w2 = countEffectiveWeeks(g, 2);
+      const isActive = g === ui.grade;
+      return `
+        <tr style="${isActive ? 'background:#F4F7FC;font-weight:600;' : ''}">
+          <td>
+            <span class="badge-code">Kelas ${GRADE_ROMAN[g]}</span>
+            ${isActive ? '<span class="badge badge-gold" style="margin-left:6px;">Aktif</span>' : ''}
+          </td>
+          <td class="center">${t1.length} TP / ${sumJp(t1)} JP</td>
+          <td class="center">${t2.length} TP / ${sumJp(t2)} JP</td>
+          <td class="center">${w1 + w2} mg</td>
+          <td class="center"><strong>${sumJp(ts)} JP</strong></td>
+          <td class="center">
+            <button class="btn btn-sm" data-switch-grade="${g}" data-goto="prota">Lihat Prota</button>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    return `
+      <div class="hero-banner">
+        <div style="position:relative;z-index:1;">
+          <div class="hero-eyebrow">Kurikulum Merdeka • Fase D (Kelas VII, VIII, IX)</div>
+          <div class="hero-greet-row">
+            <div class="hero-avatar">${renderAvatarInner(currentSession && currentSession.foto, (currentSession && currentSession.nama) || id.namaGuru)}</div>
+            <h2 style="margin:0;">Selamat Datang, ${esc((currentSession && currentSession.nama) || id.namaGuru)}</h2>
+          </div>
+          <p>Kelola seluruh perangkat administrasi <strong>${esc(id.mapel)}</strong> di <strong>${esc(id.sekolah)}</strong> secara terintegrasi — mulai dari CP, TP, ATP, KKTP, Program Tahunan, hingga matriks Program Semester siap cetak PDF, Word, dan Excel.</p>
+        </div>
+        <div class="hero-verse">
+          <blockquote>&ldquo;Apa pun juga yang kamu perbuat, perbuatlah dengan segenap hatimu seperti untuk Tuhan dan bukan untuk manusia.&rdquo;</blockquote>
+          <cite>Kolose 3:23</cite>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Total TP Fase D</div>
+            <div class="kpi-value">${allTps.length}</div>
+            <div class="kpi-meta">Kelas VII–IX • ${sumJp(allTps)} JP total</div>
+          </div>
+          <div class="kpi-icon" style="background:var(--primary-soft);color:var(--primary);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Alokasi Kelas ${GRADE_ROMAN[ui.grade]}</div>
+            <div class="kpi-value">${gradeJp} <span style="font-size:15px;font-weight:500;">JP</span></div>
+            <div class="kpi-meta">${gradeTps.length} TP • S1: ${sumJp(s1Tps)} JP • S2: ${sumJp(s2Tps)} JP</div>
+          </div>
+          <div class="kpi-icon" style="background:var(--gold-soft);color:var(--gold);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Elemen CP Fase D</div>
+            <div class="kpi-value">${state.elemen.length}</div>
+            <div class="kpi-meta">${totalSub} Subelemen • BSKAP 032/2024</div>
+          </div>
+          <div class="kpi-icon" style="background:#F5EDF6;color:#6C3B6E;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Prosem Kelas ${GRADE_ROMAN[ui.grade]}</div>
+            <div class="kpi-value">${pctProsem}%</div>
+            <div class="kpi-meta">${totalSched} / ${gradeJp} JP terjadwal</div>
+          </div>
+          <div class="kpi-icon" style="background:var(--sage-soft);color:var(--sage);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-main-side mb-20">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Akses Cepat Perangkat Administrasi</h3>
+              <div class="card-subtitle">Klik kartu untuk membuka dokumen Kelas ${GRADE_ROMAN[ui.grade]}</div>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="grid-3">
+              <button class="module-card" data-goto="cp">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--el-1-bg);color:var(--el-1);">CP</span>
+                </div>
+                <h4>Capaian Pembelajaran</h4>
+                <p>Rasional, CP umum Fase D, 4 Elemen &amp; 10 Subelemen resmi BSKAP.</p>
+              </button>
+              <button class="module-card" data-goto="tp">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--gold-soft);color:#8A610C;">TP</span>
+                  <span style="font-size:11px;color:var(--ink-muted);">${gradeTps.length} item</span>
+                </div>
+                <h4>Tujuan Pembelajaran</h4>
+                <p>Tambah, edit, hapus TP lengkap ayat Alkitab &amp; dimensi P5.</p>
+              </button>
+              <button class="module-card" data-goto="atp">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--el-3-bg);color:var(--el-3);">ATP</span>
+                </div>
+                <h4>Alur Tujuan Belajar</h4>
+                <p>Urutkan alur TP per semester, asesmen, dan akumulasi JP.</p>
+              </button>
+              <button class="module-card" data-goto="kktp">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--sage-soft);color:var(--sage);">KKTP</span>
+                </div>
+                <h4>Kriteria Ketercapaian</h4>
+                <p>Rubrik 4 level, deskripsi kriteria, dan interval nilai KKM.</p>
+              </button>
+              <button class="module-card" data-goto="prota">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--el-1-bg);color:var(--el-1);">PROTA</span>
+                  <span style="font-size:11px;color:var(--ink-muted);">${gradeJp} JP</span>
+                </div>
+                <h4>Program Tahunan</h4>
+                <p>Rekap alokasi waktu Semester 1 &amp; 2 tersinkronisasi otomatis.</p>
+              </button>
+              <button class="module-card" data-goto="prosem">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--amber-soft);color:var(--amber);">PROSEM</span>
+                  <span style="font-size:11px;color:var(--ink-muted);">${pctProsem}%</span>
+                </div>
+                <h4>Program Semester</h4>
+                <p>Matriks interaktif distribusi JP per bulan dan pekan efektif.</p>
+              </button>
+              <button class="module-card" data-goto="modul" style="grid-column: 1 / -1; background: linear-gradient(90deg, #F5FBF8 0%, #FFFFFF 100%); border-color:#B7DCCD;">
+                <div class="module-card-top">
+                  <span class="module-tag" style="background:var(--sage-soft);color:var(--sage);">MODUL AJAR • PEMBELAJARAN MENDALAM</span>
+                  <span style="font-size:11px;color:var(--sage);font-weight:700;">${gradeTps.length} Modul Siap Pakai</span>
+                </div>
+                <h4>Perencanaan Pembelajaran Mendalam (Deep Learning)</h4>
+                <p>Format terbaru Kemendikdasmen lengkap: 8 Dimensi Profil Lulusan, Praktik Pedagogis, Kemitraan, Digital, Prinsip Berkesadaran/Bermakna/Menggembirakan, Tahap Memahami–Mengaplikasi–Merefleksi, Asesmen &amp; Lampiran LKPD.</p>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Sebaran JP per Elemen</h3>
+              <div class="card-subtitle">Kelas ${GRADE_ROMAN[ui.grade]} (Total ${gradeJp} JP)</div>
+            </div>
+          </div>
+          <div class="card-body">
+            ${elemenBars}
+            <div class="callout callout-navy" style="margin-top:18px;margin-bottom:0;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              <div>
+                <strong>Struktur Waktu Intrakurikuler:</strong> Kelas VII &amp; VIII = 72 JP/tahun (36 minggu efektif × 2 JP). Kelas IX = 64 JP/tahun (32 minggu efektif × 2 JP), ditambah 1 JP/minggu untuk P5.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Ringkasan Administrasi Kelas VII, VIII, dan IX</h3>
+            <div class="card-subtitle">Semua data tersimpan otomatis di browser perangkat ini (localStorage)</div>
+          </div>
+          <button class="btn btn-sm btn-primary" data-goto="identitas">Atur Identitas &amp; Kop Surat</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tingkat Kelas</th>
+                <th class="center">Semester 1 (Ganjil)</th>
+                <th class="center">Semester 2 (Genap)</th>
+                <th class="center">Pekan Efektif</th>
+                <th class="center">Total JP/Tahun</th>
+                <th class="center">Tindakan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${gradeRows}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==================== VIEW 2: CP ====================
+  function viewCP() {
+    const q = ui.cpSearch.trim().toLowerCase();
+    const filterEl = ui.cpElemenFilter;
+
+    const cards = state.elemen
+      .filter(el => filterEl === "all" || el.id === filterEl)
+      .map(el => {
+        const subs = el.subelemen.filter(s => {
+          if (!q) return true;
+          return s.nama.toLowerCase().includes(q) || s.cp.toLowerCase().includes(q) || el.nama.toLowerCase().includes(q);
+        });
+        if (!subs.length) return "";
+        return `
+          <div class="cp-card">
+            <div class="cp-card-head" style="background:${el.color}0D;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span class="badge ${el.badgeClass}">${esc(el.kode)}</span>
+                <h3>${esc(el.nama)}</h3>
+              </div>
+              <span style="font-size:12px;color:var(--ink-muted);font-weight:600;">${subs.length} Subelemen</span>
+            </div>
+            <div style="padding:12px 20px 0;font-size:12.8px;color:var(--ink-secondary);">
+              ${esc(el.ringkasan)}
+            </div>
+            <div class="cp-sub-grid">
+              ${subs.map(s => `
+                <div class="cp-sub-box">
+                  <h4>
+                    <span>${esc(s.nama)}</span>
+                    <button class="btn btn-sm btn-icon no-print" title="Edit Subelemen CP" data-edit-sub="${esc(el.id)}|${esc(s.id)}">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                    </button>
+                  </h4>
+                  <p>${esc(s.cp)}</p>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+    return `
+      ${renderPrintHeader("CAPAIAN PEMBELAJARAN (CP) FASE D", `${state.identity.mapel} • ${state.cpUmum.regulasi}`)}
+
+      <div class="toolbar no-print">
+        <div class="toolbar-group">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" class="input" id="cpSearchInput" placeholder="Cari elemen atau rumusan CP..." value="${esc(ui.cpSearch)}">
+          </div>
+          <select class="select" id="cpElemenSelect">
+            <option value="all">Semua Elemen</option>
+            ${state.elemen.map(el => `<option value="${el.id}" ${filterEl === el.id ? "selected" : ""}>${esc(el.nama)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="toolbar-group">
+          ${uploadBtnHtml("cp")}
+          <button class="btn btn-primary" id="btnEditCpUmum">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            Edit CP Umum &amp; Rasional
+          </button>
+        </div>
+      </div>
+
+      <div class="card mb-20">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Capaian Pembelajaran Umum — Fase D (SMP Kelas VII, VIII, IX)</h3>
+            <div class="card-subtitle">Rujukan: ${esc(state.cpUmum.regulasi)}</div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div style="margin-bottom:12px;">
+            <strong style="color:var(--primary-dark);font-size:12.5px;text-transform:uppercase;letter-spacing:0.4px;">Rasional Fase D</strong>
+            <p style="margin:5px 0 0;color:var(--ink-secondary);line-height:1.6;">${esc(state.cpUmum.rasional)}</p>
+          </div>
+          <div style="padding:14px 16px;background:var(--primary-soft);border-left:4px solid var(--primary);border-radius:8px;">
+            <strong style="color:var(--primary-dark);font-size:12.5px;text-transform:uppercase;letter-spacing:0.4px;">Deskripsi Akhir Fase D</strong>
+            <p style="margin:5px 0 0;color:var(--ink);line-height:1.65;">${esc(state.cpUmum.teks)}</p>
+          </div>
+        </div>
+      </div>
+
+      ${cards || `<div class="card"><div class="card-body" style="text-align:center;color:var(--ink-muted);">Tidak ada rumusan CP yang cocok dengan pencarian.</div></div>`}
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 3: TP ====================
+  function viewTP() {
+    const q = ui.tpSearch.trim().toLowerCase();
+    const list = getGradeTps(ui.grade).filter(tp => {
+      if (ui.tpSemesterFilter !== "all" && String(tp.semester) !== String(ui.tpSemesterFilter)) return false;
+      if (ui.tpElemenFilter !== "all" && tp.elemenId !== ui.tpElemenFilter) return false;
+      if (!q) return true;
+      return [tp.code, tp.bab, tp.tp, tp.subelemen, tp.ayat, tp.lingkupMateri].join(" ").toLowerCase().includes(q);
+    });
+
+    const totalJpFiltered = sumJp(list);
+
+    const rows = list.map(tp => {
+      const el = getElemenById(tp.elemenId);
+      return `
+        <tr>
+          <td class="center"><span class="badge-code">${esc(tp.code)}</span></td>
+          <td class="center"><span class="badge ${tp.semester === 1 ? 'badge-el-1' : 'badge-gold'}">Smt ${tp.semester}</span></td>
+          <td>
+            <span class="badge ${el.badgeClass}">${esc(el.nama)}</span>
+            <div class="cell-sub">${esc(tp.subelemen)}</div>
+          </td>
+          <td>
+            <div class="cell-title">${esc(tp.bab)}</div>
+            <div style="margin-top:3px;">${esc(tp.tp)}</div>
+            <div class="cell-sub"><strong>Materi:</strong> ${esc(tp.lingkupMateri)}</div>
+            ${tp.ayat ? `<span class="verse-pill">📖 ${esc(tp.ayat)}</span>` : ""}
+          </td>
+          <td style="font-size:12px;color:var(--ink-secondary);">${esc(tp.dimensiP5)}</td>
+          <td class="center"><strong>${tp.jp} JP</strong></td>
+          <td class="actions-col">
+            <div class="actions-group">
+              <button class="btn btn-sm btn-icon" title="Edit TP" data-edit-tp="${tp.id}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+              <button class="btn btn-sm btn-icon btn-danger" title="Hapus TP" data-del-tp="${tp.id}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    return `
+      ${renderPrintHeader(`TUJUAN PEMBELAJARAN (TP) — KELAS ${GRADE_ROMAN[ui.grade]}`, `Fase D • ${state.identity.mapel}`)}
+
+      <div class="toolbar no-print">
+        <div class="toolbar-group">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" class="input" id="tpSearchInput" placeholder="Cari kode, bab, TP, ayat..." value="${esc(ui.tpSearch)}">
+          </div>
+          <select class="select" id="tpSemFilter">
+            <option value="all" ${ui.tpSemesterFilter === "all" ? "selected" : ""}>Semua Semester</option>
+            <option value="1" ${ui.tpSemesterFilter === "1" ? "selected" : ""}>Semester 1 (Ganjil)</option>
+            <option value="2" ${ui.tpSemesterFilter === "2" ? "selected" : ""}>Semester 2 (Genap)</option>
+          </select>
+          <select class="select" id="tpElFilter">
+            <option value="all" ${ui.tpElemenFilter === "all" ? "selected" : ""}>Semua Elemen</option>
+            ${state.elemen.map(el => `<option value="${el.id}" ${ui.tpElemenFilter === el.id ? "selected" : ""}>${esc(el.nama)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="toolbar-group">
+          ${uploadBtnHtml("tp")}
+          <button class="btn btn-primary" id="btnAddTp">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Tambah TP Baru
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Daftar Tujuan Pembelajaran — Kelas ${GRADE_ROMAN[ui.grade]}</h3>
+            <div class="card-subtitle">Menampilkan ${list.length} TP dengan total ${totalJpFiltered} JP</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center" style="width:62px;">Kode</th>
+                <th class="center" style="width:74px;">Smt</th>
+                <th style="width:190px;">Elemen &amp; Subelemen</th>
+                <th>Bab, Rumusan Tujuan Pembelajaran &amp; Referensi Alkitab</th>
+                <th style="width:155px;">Dimensi P5</th>
+                <th class="center" style="width:72px;">JP</th>
+                <th class="actions-col">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows || `<tr><td colspan="7" class="center" style="padding:28px;color:var(--ink-muted);">Belum ada TP yang cocok dengan filter.</td></tr>`}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="5" style="text-align:right;">Total Alokasi Waktu Ditampilkan</td>
+                <td class="center">${totalJpFiltered} JP</td>
+                <td class="actions-col"></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 4: ATP ====================
+  function viewATP() {
+    const tps = getGradeTps(ui.grade);
+    let cumJp = 0;
+    const rows = tps.map((tp, idx) => {
+      const el = getElemenById(tp.elemenId);
+      cumJp += Number(tp.jp) || 0;
+      const semTps = tps.filter(x => x.semester === tp.semester);
+      const posInSem = semTps.findIndex(x => x.id === tp.id);
+      return `
+        <tr>
+          <td class="center" style="width:42px;font-weight:700;">${idx + 1}</td>
+          <td class="center">
+            <span class="badge-code">${esc(tp.code)}</span>
+            <div style="margin-top:4px;"><span class="badge ${tp.semester === 1 ? 'badge-el-1' : 'badge-gold'}">Smt ${tp.semester}</span></div>
+          </td>
+          <td>
+            <span class="badge ${el.badgeClass}">${esc(el.nama)}</span>
+            <div class="cell-sub">${esc(tp.subelemen)}</div>
+          </td>
+          <td>
+            <div class="cell-title">${esc(tp.bab)}</div>
+            <div style="margin-top:2px;">${esc(tp.tp)}</div>
+            <div class="cell-sub"><strong>Indikator:</strong> ${esc(tp.indikator)}</div>
+          </td>
+          <td style="font-size:12px;">
+            <div><strong>P5:</strong> ${esc(tp.dimensiP5)}</div>
+            <div style="margin-top:4px;"><strong>Asesmen:</strong> ${esc(tp.asesmen)}</div>
+            <div style="margin-top:4px;color:var(--ink-muted);"><strong>Sumber:</strong> ${esc(tp.sumber)}</div>
+          </td>
+          <td class="center">
+            <strong>${tp.jp} JP</strong>
+            <div class="cell-sub">Kum: ${cumJp}</div>
+          </td>
+          <td class="actions-col">
+            <div class="actions-group">
+              <button class="btn btn-sm btn-icon" title="Naikkan urutan" ${posInSem === 0 ? "disabled" : ""} data-move-tp="${tp.id}|-1">↑</button>
+              <button class="btn btn-sm btn-icon" title="Turunkan urutan" ${posInSem === semTps.length - 1 ? "disabled" : ""} data-move-tp="${tp.id}|1">↓</button>
+              <button class="btn btn-sm btn-icon" title="Edit ATP/TP" data-edit-tp="${tp.id}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    return `
+      ${renderPrintHeader(`ALUR TUJUAN PEMBELAJARAN (ATP) — KELAS ${GRADE_ROMAN[ui.grade]}`, `Fase D • ${state.identity.mapel}`)}
+
+      <div class="callout no-print">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <div>Gunakan tombol panah <strong>↑ / ↓</strong> untuk mengatur urutan alur pembelajaran dalam tiap semester. Perubahan urutan otomatis tersinkronisasi ke <strong>Program Tahunan (Prota)</strong> dan <strong>Program Semester (Prosem)</strong>.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Alur Tujuan Pembelajaran — Kelas ${GRADE_ROMAN[ui.grade]}</h3>
+            <div class="card-subtitle">Total ${tps.length} TP berurutan • Akumulasi ${cumJp} JP per tahun</div>
+          </div>
+          <div class="toolbar-group no-print">
+            ${uploadBtnHtml("atp")}
+            <button class="btn btn-sm btn-primary" id="btnAddTpFromAtp">+ Tambah TP ke Alur</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center">No</th>
+                <th class="center" style="width:76px;">Kode / Smt</th>
+                <th style="width:170px;">Elemen &amp; Subelemen</th>
+                <th>Tujuan Pembelajaran &amp; Indikator Ketercapaian</th>
+                <th style="width:230px;">Dimensi P5, Asesmen &amp; Sumber</th>
+                <th class="center" style="width:82px;">Alokasi / Kum.</th>
+                <th class="actions-col">Urutan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="5" style="text-align:right;">Total Akumulasi Alokasi Waktu Tahunan Kelas ${GRADE_ROMAN[ui.grade]}</td>
+                <td class="center">${cumJp} JP</td>
+                <td class="actions-col"></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 5: KKTP ====================
+  function viewKKTP() {
+    const tps = getGradeTps(ui.grade).filter(t =>
+      ui.kktpSemesterFilter === "all" || String(t.semester) === String(ui.kktpSemesterFilter)
+    );
+
+    const modeLabels = {
+      rubrik: "Pendekatan Rubrik (4 Level)",
+      deskripsi: "Pendekatan Deskripsi Kriteria",
+      interval: "Pendekatan Interval Nilai"
+    };
+
+    let bodyHtml = "";
+
+    if (ui.kktpMode === "rubrik") {
+      bodyHtml = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center" style="width:60px;">Kode</th>
+                <th style="width:210px;">Tujuan Pembelajaran</th>
+                <th>Baru Berkembang</th>
+                <th>Layak</th>
+                <th>Cakap (Tuntas)</th>
+                <th>Mahir</th>
+                <th class="actions-col">Edit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tps.map(tp => {
+                const k = ensureKktp(tp);
+                return `
+                  <tr>
+                    <td class="center"><span class="badge-code">${esc(tp.code)}</span><div class="cell-sub">Smt ${tp.semester}</div></td>
+                    <td><div class="cell-title">${esc(tp.bab)}</div><div class="cell-sub">${esc(tp.ayat)}</div></td>
+                    <td class="kktp-level-1" style="font-size:12px;">${esc(k.rubrik.baru)}</td>
+                    <td class="kktp-level-2" style="font-size:12px;">${esc(k.rubrik.layak)}</td>
+                    <td class="kktp-level-3" style="font-size:12px;">${esc(k.rubrik.cakap)}</td>
+                    <td class="kktp-level-4" style="font-size:12px;">${esc(k.rubrik.mahir)}</td>
+                    <td class="actions-col">
+                      <button class="btn btn-sm btn-icon" data-edit-kktp="${tp.id}" title="Edit KKTP">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                      </button>
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (ui.kktpMode === "deskripsi") {
+      bodyHtml = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center" style="width:60px;">Kode</th>
+                <th style="width:220px;">Tujuan Pembelajaran</th>
+                <th>Deskripsi Kriteria Ketercapaian</th>
+                <th class="center" style="width:140px;">Status Target</th>
+                <th class="actions-col">Edit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tps.map(tp => {
+                const k = ensureKktp(tp);
+                return k.deskripsi.map((d, di) => `
+                  <tr>
+                    ${di === 0 ? `<td class="center" rowspan="${k.deskripsi.length}"><span class="badge-code">${esc(tp.code)}</span><div class="cell-sub">Smt ${tp.semester}</div></td>` : ""}
+                    ${di === 0 ? `<td rowspan="${k.deskripsi.length}"><div class="cell-title">${esc(tp.bab)}</div><div class="cell-sub">${esc(tp.tp)}</div></td>` : ""}
+                    <td>${esc(d.teks)}</td>
+                    <td class="center">
+                      <button class="kktp-check ${d.memadai ? 'memadai' : 'belum'}" data-toggle-desk="${tp.id}|${di}">
+                        ${d.memadai ? '✓ Memadai' : '✗ Belum'}
+                      </button>
+                    </td>
+                    ${di === 0 ? `
+                      <td class="actions-col" rowspan="${k.deskripsi.length}">
+                        <button class="btn btn-sm btn-icon" data-edit-kktp="${tp.id}" title="Edit Kriteria">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                        </button>
+                      </td>` : ""}
+                  </tr>
+                `).join("");
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      bodyHtml = `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center" style="width:60px;">Kode</th>
+                <th style="width:200px;">Tujuan Pembelajaran</th>
+                <th class="center" style="width:68px;">KKM</th>
+                <th>0–40% (Belum Mencapai)</th>
+                <th>41–65% (Remedial Sebagian)</th>
+                <th>66–85% (Tuntas / Baik)</th>
+                <th>86–100% (Tuntas / Pengayaan)</th>
+                <th class="actions-col">Edit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tps.map(tp => {
+                const k = ensureKktp(tp);
+                return `
+                  <tr>
+                    <td class="center"><span class="badge-code">${esc(tp.code)}</span><div class="cell-sub">Smt ${tp.semester}</div></td>
+                    <td><div class="cell-title">${esc(tp.bab)}</div></td>
+                    <td class="center"><strong>${k.interval.kkm}</strong></td>
+                    <td class="kktp-level-1" style="font-size:12px;">${esc(k.interval.b1)}</td>
+                    <td class="kktp-level-2" style="font-size:12px;">${esc(k.interval.b2)}</td>
+                    <td class="kktp-level-3" style="font-size:12px;">${esc(k.interval.b3)}</td>
+                    <td class="kktp-level-4" style="font-size:12px;">${esc(k.interval.b4)}</td>
+                    <td class="actions-col">
+                      <button class="btn btn-sm btn-icon" data-edit-kktp="${tp.id}" title="Edit Interval">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                      </button>
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    return `
+      ${renderPrintHeader(`KRITERIA KETERCAPAIAN TUJUAN PEMBELAJARAN (KKTP)`, `Kelas ${GRADE_ROMAN[ui.grade]} • ${modeLabels[ui.kktpMode]}`)}
+
+      <div class="toolbar no-print">
+        <div class="tabs" style="margin-bottom:0;border-bottom:none;">
+          <button class="tab-btn ${ui.kktpMode === "rubrik" ? "active" : ""}" data-kktp-mode="rubrik">Rubrik (4 Level)</button>
+          <button class="tab-btn ${ui.kktpMode === "deskripsi" ? "active" : ""}" data-kktp-mode="deskripsi">Deskripsi Kriteria</button>
+          <button class="tab-btn ${ui.kktpMode === "interval" ? "active" : ""}" data-kktp-mode="interval">Interval Nilai</button>
+        </div>
+        <div class="toolbar-group">
+          ${uploadBtnHtml("kktp")}
+          <select class="select" id="kktpSemFilter">
+            <option value="all" ${ui.kktpSemesterFilter === "all" ? "selected" : ""}>Semua Semester</option>
+            <option value="1" ${ui.kktpSemesterFilter === "1" ? "selected" : ""}>Semester 1 (Ganjil)</option>
+            <option value="2" ${ui.kktpSemesterFilter === "2" ? "selected" : ""}>Semester 2 (Genap)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">KKTP — ${modeLabels[ui.kktpMode]} (Kelas ${GRADE_ROMAN[ui.grade]})</h3>
+            <div class="card-subtitle">Panduan Asesmen Kurikulum Merdeka • Klik ikon pensil untuk menyesuaikan kriteria per TP</div>
+          </div>
+        </div>
+        ${bodyHtml}
+      </div>
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 6: PROTA ====================
+  function viewProta() {
+    const s1 = getGradeTps(ui.grade, 1);
+    const s2 = getGradeTps(ui.grade, 2);
+    const jp1 = sumJp(s1);
+    const jp2 = sumJp(s2);
+    const w1 = countEffectiveWeeks(ui.grade, 1);
+    const w2 = countEffectiveWeeks(ui.grade, 2);
+    const target1 = w1 * (Number(state.identity.alokasiMinggu) || 2);
+    const target2 = w2 * (Number(state.identity.alokasiMinggu) || 2);
+
+    function renderSemRows(list, startNo) {
+      return list.map((tp, i) => {
+        const el = getElemenById(tp.elemenId);
+        return `
+          <tr>
+            <td class="center" style="width:42px;">${startNo + i}</td>
+            <td class="center"><span class="badge-code">${esc(tp.code)}</span></td>
+            <td><span class="badge ${el.badgeClass}">${esc(el.nama)}</span><div class="cell-sub">${esc(tp.subelemen)}</div></td>
+            <td>
+              <div class="cell-title">${esc(tp.bab)}</div>
+              <div style="margin-top:2px;">${esc(tp.tp)}</div>
+            </td>
+            <td class="center" style="width:110px;">
+              <input type="number" min="1" max="24" class="input no-print" style="width:66px;text-align:center;padding:4px 6px;font-weight:700;" value="${tp.jp}" data-prota-jp="${tp.id}">
+              <span class="print-only"><strong>${tp.jp} JP</strong></span>
+            </td>
+            <td class="center" style="width:90px;font-size:12px;">Smt ${tp.semester}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    return `
+      ${renderPrintHeader(`PROGRAM TAHUNAN (PROTA) — KELAS ${GRADE_ROMAN[ui.grade]}`, `Tahun Ajaran ${state.identity.tahunAjaran} • Fase D`)}
+
+      <div class="kpi-grid no-print">
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Semester 1 (Ganjil)</div>
+            <div class="kpi-value">${jp1} <span style="font-size:15px;">JP</span></div>
+            <div class="kpi-meta">${w1} pekan efektif • Target ${target1} JP</div>
+          </div>
+          <span class="badge ${jp1 === target1 ? 'badge-ok' : 'badge-warn'}">${jp1 === target1 ? '✓ Pas' : (jp1 < target1 ? 'Kurang ' + (target1 - jp1) : 'Lebih ' + (jp1 - target1))}</span>
+        </div>
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Semester 2 (Genap)</div>
+            <div class="kpi-value">${jp2} <span style="font-size:15px;">JP</span></div>
+            <div class="kpi-meta">${w2} pekan efektif • Target ${target2} JP</div>
+          </div>
+          <span class="badge ${jp2 === target2 ? 'badge-ok' : 'badge-warn'}">${jp2 === target2 ? '✓ Pas' : (jp2 < target2 ? 'Kurang ' + (target2 - jp2) : 'Lebih ' + (jp2 - target2))}</span>
+        </div>
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Total Intrakurikuler</div>
+            <div class="kpi-value">${jp1 + jp2} <span style="font-size:15px;">JP</span></div>
+            <div class="kpi-meta">${s1.length + s2.length} TP • ${w1 + w2} minggu efektif</div>
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div>
+            <div class="kpi-label">Alokasi P5 (Referensi)</div>
+            <div class="kpi-value">${(w1 + w2) * (Number(state.identity.p5Minggu) || 1)} <span style="font-size:15px;">JP</span></div>
+            <div class="kpi-meta">Total + P5: ${(jp1 + jp2) + ((w1 + w2) * (Number(state.identity.p5Minggu) || 1))} JP/thn</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Program Tahunan — Kelas ${GRADE_ROMAN[ui.grade]} (TA ${esc(state.identity.tahunAjaran)})</h3>
+            <div class="card-subtitle">Ubah angka JP langsung di kolom Alokasi Waktu; perubahan otomatis memperbarui TP, ATP, dan Prosem.</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="center">No</th>
+                <th class="center">Kode</th>
+                <th style="width:190px;">Elemen &amp; Subelemen</th>
+                <th>Materi Pokok &amp; Tujuan Pembelajaran</th>
+                <th class="center">Alokasi (JP)</th>
+                <th class="center">Semester</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="subtotal-row">
+                <td colspan="6">SEMESTER 1 (GANJIL) — ${w1} Pekan Efektif × ${state.identity.alokasiMinggu} JP = ${target1} JP</td>
+              </tr>
+              ${renderSemRows(s1, 1)}
+              <tr class="subtotal-row">
+                <td colspan="4" style="text-align:right;">Subtotal Semester 1</td>
+                <td class="center">${jp1} JP</td>
+                <td class="center">${s1.length} TP</td>
+              </tr>
+              <tr class="subtotal-row">
+                <td colspan="6">SEMESTER 2 (GENAP) — ${w2} Pekan Efektif × ${state.identity.alokasiMinggu} JP = ${target2} JP</td>
+              </tr>
+              ${renderSemRows(s2, s1.length + 1)}
+              <tr class="subtotal-row">
+                <td colspan="4" style="text-align:right;">Subtotal Semester 2</td>
+                <td class="center">${jp2} JP</td>
+                <td class="center">${s2.length} TP</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="4" style="text-align:right;">JUMLAH TOTAL PROGRAM TAHUNAN (INTRAKURIKULER)</td>
+                <td class="center">${jp1 + jp2} JP</td>
+                <td class="center">${w1 + w2} mg</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 7: PROSEM ====================
+  function viewProsem() {
+    const sem = ui.semester;
+    const months = window.SIPAK_DATA.PROSEM_MONTHS[sem];
+    const { weeks, schedule } = ensureProsemStructures(ui.grade, sem);
+    const tps = getGradeTps(ui.grade, sem);
+    const effWeeks = countEffectiveWeeks(ui.grade, sem);
+    const jpPerWeek = Number(state.identity.alokasiMinggu) || 2;
+    const targetJp = effWeeks * jpPerWeek;
+
+    // Week headers
+    const monthHeaders = months.map(m => `<th class="month-hdr" colspan="${m.weeks}">${esc(m.nama)}</th>`).join("");
+    const weekHeaders = months.map(m => {
+      let html = "";
+      for (let w = 1; w <= m.weeks; w++) {
+        const wkKey = `${m.key}-${w}`;
+        const st = weeks[wkKey] || "efektif";
+        const isBlocked = st !== "efektif";
+        html += `<th class="week-hdr ${isBlocked ? "blocked" : ""}" title="${esc(m.nama)} Minggu ${w}: ${WEEK_STATUS_LABELS[st].label}">${w}</th>`;
+      }
+      return html;
+    }).join("");
+
+    // TP rows
+    const colTotals = {};
+    let totalTargetTp = 0;
+    let totalScheduled = 0;
+
+    const rows = tps.map(tp => {
+      const tpRow = schedule[tp.id] || {};
+      totalTargetTp += Number(tp.jp) || 0;
+      let rowScheduled = 0;
+
+      const weekCells = months.map(m => {
+        let html = "";
+        for (let w = 1; w <= m.weeks; w++) {
+          const wkKey = `${m.key}-${w}`;
+          const st = weeks[wkKey] || "efektif";
+          if (st !== "efektif") {
+            const cls = st === "sts" ? "blocked blocked-sts" : st === "sas" ? "blocked blocked-sas" : "blocked";
+            html += `<td class="week-cell ${cls}" title="${WEEK_STATUS_LABELS[st].label}">${WEEK_STATUS_LABELS[st].short}</td>`;
+          } else {
+            const val = Number(tpRow[wkKey]) || 0;
+            rowScheduled += val;
+            colTotals[wkKey] = (colTotals[wkKey] || 0) + val;
+            html += `<td class="week-cell ${val > 0 ? "filled" : ""}" data-cell-tp="${tp.id}" data-cell-wk="${wkKey}" title="Klik untuk atur JP (${esc(m.nama)} M${w})">${val > 0 ? val : ""}</td>`;
+          }
+        }
+        return html;
+      }).join("");
+
+      totalScheduled += rowScheduled;
+      const diff = rowScheduled - (Number(tp.jp) || 0);
+      const statusBadge = diff === 0
+        ? `<span class="badge badge-ok" style="font-size:10px;padding:1px 6px;">Pas</span>`
+        : diff < 0
+          ? `<span class="badge badge-warn" style="font-size:10px;padding:1px 6px;">${diff}</span>`
+          : `<span class="badge badge-err" style="font-size:10px;padding:1px 6px;">+${diff}</span>`;
+
+      return `
+        <tr>
+          <td class="tp-cell">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="badge-code">${esc(tp.code)}</span>
+              ${statusBadge}
+            </div>
+            <div style="font-weight:600;color:var(--primary-dark);margin-top:3px;font-size:11.8px;">${esc(tp.bab)}</div>
+          </td>
+          <td class="jp-cell">${tp.jp}</td>
+          <td class="jp-cell" style="color:${diff === 0 ? 'var(--sage)' : (diff < 0 ? 'var(--amber)' : 'var(--rose)')};">${rowScheduled}</td>
+          ${weekCells}
+        </tr>
+      `;
+    }).join("");
+
+    // Footer column totals
+    const footerCells = months.map(m => {
+      let html = "";
+      for (let w = 1; w <= m.weeks; w++) {
+        const wkKey = `${m.key}-${w}`;
+        const st = weeks[wkKey] || "efektif";
+        const t = colTotals[wkKey] || 0;
+        if (st !== "efektif") {
+          html += `<td style="color:#9E3A47;">—</td>`;
+        } else {
+          html += `<td style="color:${t === jpPerWeek ? 'var(--sage)' : t > jpPerWeek ? 'var(--rose)' : 'var(--ink-muted)'};">${t || ""}</td>`;
+        }
+      }
+      return html;
+    }).join("");
+
+    // Calendar config grid
+    const calendarConfigHtml = ui.prosemShowCalendar ? `
+      <div class="card mb-16 no-print">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Atur Kalender Pekan Efektif — Semester ${sem} (${sem === 1 ? "Ganjil" : "Genap"})</h3>
+            <div class="card-subtitle">Klik setiap pekan untuk mengganti status: Efektif → STS → SAS/SAT → Ujian Sekolah → Libur</div>
+          </div>
+          <span class="badge badge-ok">${effWeeks} Pekan Efektif = ${targetJp} JP</span>
+        </div>
+        <div class="card-body">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;">
+            ${months.map(m => `
+              <div style="border:1px solid var(--border);border-radius:8px;padding:10px;background:#FAF9F5;">
+                <div style="font-weight:700;font-size:12.5px;color:var(--primary-dark);margin-bottom:8px;">${esc(m.nama)}</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  ${Array.from({ length: m.weeks }, (_, i) => {
+                    const w = i + 1;
+                    const wkKey = `${m.key}-${w}`;
+                    const st = weeks[wkKey] || "efektif";
+                    return `
+                      <button class="week-chip ${WEEK_STATUS_LABELS[st].cls}" data-toggle-week="${wkKey}">
+                        <span>M${w}</span>
+                        <span style="font-size:9.5px;opacity:0.85;">${WEEK_STATUS_LABELS[st].label}</span>
+                      </button>
+                    `;
+                  }).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+    ` : "";
+
+    return `
+      ${renderPrintHeader(`PROGRAM SEMESTER (PROSEM) — KELAS ${GRADE_ROMAN[ui.grade]}`, `Semester ${sem} (${sem === 1 ? "Ganjil" : "Genap"}) • Tahun Ajaran ${state.identity.tahunAjaran}`)}
+
+      <div class="toolbar no-print">
+        <div class="toolbar-group">
+          <div class="segmented" role="group" aria-label="Pilih Semester">
+            <button data-sem="1" class="${sem === 1 ? "active" : ""}">Semester 1 (Ganjil)</button>
+            <button data-sem="2" class="${sem === 2 ? "active" : ""}">Semester 2 (Genap)</button>
+          </div>
+          <span class="badge badge-ok" style="padding:6px 11px;">${effWeeks} Pekan Efektif • Target ${targetJp} JP</span>
+        </div>
+        <div class="toolbar-group">
+          <button class="btn btn-sm" id="btnToggleCalendar">
+            ${ui.prosemShowCalendar ? "Tutup" : "Atur"} Pekan Efektif
+          </button>
+          <button class="btn btn-sm btn-sage" id="btnAutoProsem">Distribusi Otomatis</button>
+          <button class="btn btn-sm btn-danger" id="btnClearProsem">Kosongkan</button>
+        </div>
+      </div>
+
+      ${calendarConfigHtml}
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Matriks Program Semester ${sem} (${sem === 1 ? "Ganjil" : "Genap"}) — Kelas ${GRADE_ROMAN[ui.grade]}</h3>
+            <div class="card-subtitle">Klik sel pekan efektif untuk mengisi JP (siklus: kosong → ${jpPerWeek} JP → 1 JP → kosong). Total Terjadwal: <strong>${totalScheduled} / ${totalTargetTp} JP</strong></div>
+          </div>
+        </div>
+        <div class="table-wrap" style="padding:0 0 8px;">
+          <table class="prosem-table">
+            <thead>
+              <tr>
+                <th rowspan="2" style="text-align:left;padding:8px 10px;">Kode &amp; Materi Pokok / TP</th>
+                <th rowspan="2" style="width:44px;">Target<br>JP</th>
+                <th rowspan="2" style="width:44px;">Isi<br>JP</th>
+                ${monthHeaders}
+              </tr>
+              <tr>
+                ${weekHeaders}
+              </tr>
+            </thead>
+            <tbody>
+              ${rows}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td style="text-align:right;padding-right:10px;">Total JP per Pekan</td>
+                <td>${totalTargetTp}</td>
+                <td>${totalScheduled}</td>
+                ${footerCells}
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div style="padding:8px 18px 16px;">
+          <div class="legend-row">
+            <span class="legend-item"><span class="legend-swatch" style="background:#244E82;border-color:#244E82;"></span> Terjadwal (JP)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:repeating-linear-gradient(-45deg,#FDF3E3,#FDF3E3 3px,#F5DFB6 3px,#F5DFB6 6px);"></span> STS (Sumatif Tengah Smt)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:repeating-linear-gradient(-45deg,#EAEFF7,#EAEFF7 3px,#CFDCEF 3px,#CFDCEF 6px);"></span> SAS/SAT (Sumatif Akhir)</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:repeating-linear-gradient(-45deg,#F8ECEE,#F8ECEE 3px,#EED4D9 3px,#EED4D9 6px);"></span> LBR / US (Libur / Ujian Sekolah)</span>
+          </div>
+        </div>
+      </div>
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 8: IDENTITAS & BACKUP ====================
+  function viewIdentitas() {
+    const id = state.identity;
+    return `
+      <div class="grid-main-side">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Identitas Sekolah, Guru &amp; Kop Surat</h3>
+              <div class="card-subtitle">Data ini otomatis tampil di seluruh dokumen cetak PDF, Word, dan Excel.</div>
+            </div>
+          </div>
+          <div class="card-body">
+            <form id="identityForm" class="form-grid">
+              <div class="form-field">
+                <label>Pemerintah / Yayasan</label>
+                <input class="input" name="instansi" value="${esc(id.instansi)}">
+              </div>
+              <div class="form-field">
+                <label>Dinas Pendidikan</label>
+                <input class="input" name="dinas" value="${esc(id.dinas)}">
+              </div>
+              <div class="form-field">
+                <label>Nama Sekolah *</label>
+                <input class="input" name="sekolah" required value="${esc(id.sekolah)}">
+              </div>
+              <div class="form-field">
+                <label>NPSN</label>
+                <input class="input" name="npsn" value="${esc(id.npsn)}">
+              </div>
+              <div class="form-field full">
+                <label>Alamat &amp; Kontak Sekolah</label>
+                <input class="input" name="alamat" value="${esc(id.alamat)}">
+              </div>
+              <div class="form-field">
+                <label>Mata Pelajaran</label>
+                <input class="input" name="mapel" value="${esc(id.mapel)}">
+              </div>
+              <div class="form-field">
+                <label>Tahun Ajaran</label>
+                <input class="input" name="tahunAjaran" value="${esc(id.tahunAjaran)}" placeholder="2026/2027">
+              </div>
+              <div class="form-field">
+                <label>Alokasi Intrakurikuler (JP / Minggu)</label>
+                <input type="number" min="1" max="10" class="input" name="alokasiMinggu" value="${esc(id.alokasiMinggu)}">
+              </div>
+              <div class="form-field">
+                <label>Alokasi P5 (JP / Minggu)</label>
+                <input type="number" min="0" max="6" class="input" name="p5Minggu" value="${esc(id.p5Minggu)}">
+              </div>
+              <div class="form-field">
+                <label>Nama Kepala Sekolah</label>
+                <input class="input" name="kepalaSekolah" value="${esc(id.kepalaSekolah)}">
+              </div>
+              <div class="form-field">
+                <label>NIP Kepala Sekolah</label>
+                <input class="input" name="nipKepsek" value="${esc(id.nipKepsek)}">
+              </div>
+              <div class="form-field">
+                <label>Nama Guru PAK-BP *</label>
+                <input class="input" name="namaGuru" required value="${esc(id.namaGuru)}">
+              </div>
+              <div class="form-field">
+                <label>NIP Guru PAK-BP</label>
+                <input class="input" name="nipGuru" value="${esc(id.nipGuru)}">
+              </div>
+              <div class="form-field">
+                <label>Kota Tanda Tangan</label>
+                <input class="input" name="kota" value="${esc(id.kota)}">
+              </div>
+              <div class="form-field">
+                <label>Tanggal Tanda Tangan</label>
+                <input class="input" name="tanggalTtd" value="${esc(id.tanggalTtd)}" placeholder="13 Juli 2026">
+              </div>
+              <div class="form-field full" style="flex-direction:row;justify-content:flex-end;margin-top:6px;">
+                <button type="submit" class="btn btn-primary">Simpan Identitas</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:20px;">
+          <!-- Logo Aplikasi & Logo Sekolah (NPSN Kemendikdasmen) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Logo Aplikasi &amp; Logo Sekolah</h3>
+                <div class="card-subtitle">Dapat diubah oleh User (Guru) &amp; Master Admin sesuai NPSN Kemendikdasmen</div>
+              </div>
+              <span class="npsn-badge ${isValidNpsn(id.npsn) ? "valid" : "invalid"}">
+                ${isValidNpsn(id.npsn) ? `✓ NPSN ${esc(id.npsn)}` : "⚠ NPSN 8 digit"}
+              </span>
+            </div>
+            <div class="card-body">
+              <div class="media-upload-box">
+                <div class="logo-preview-frame ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? "has-img" : ""}">
+                  ${id.logoSekolah && isSafeImgSrc(id.logoSekolah)
+                    ? `<img src="${esc(id.logoSekolah)}" alt="Logo Sekolah">`
+                    : `<div style="color:var(--gold);transform:scale(1.3);">${DEFAULT_BRAND_SVG}</div>`}
+                </div>
+                <div class="media-upload-actions">
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-sm btn-primary" id="btnUploadSchoolLogo">Upload Logo Sekolah</button>
+                    ${id.logoSekolah ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetSchoolLogo">Logo Bawaan</button>` : ""}
+                  </div>
+                  <div class="form-hint">Format PNG/JPG/WEBP/SVG. Otomatis tampil di sidebar, halaman login, kop surat PDF &amp; Word.</div>
+                </div>
+              </div>
+
+              <div class="form-field" style="margin-top:12px;">
+                <label>Atau tempel URL Logo Sekolah (Opsional)</label>
+                <div style="display:flex;gap:8px;">
+                  <input class="input" style="flex:1;" id="logoUrlInput" placeholder="https://contoh.sch.id/logo-sekolah.png" value="${id.logoSekolah && /^https?:\/\//i.test(id.logoSekolah) ? esc(id.logoSekolah) : ""}">
+                  <button type="button" class="btn btn-sm" id="btnSaveLogoUrl">Terapkan</button>
+                </div>
+              </div>
+
+              <div class="npsn-lookup-row">
+                <a class="btn btn-sm" href="${isValidNpsn(id.npsn) ? `https://referensi.data.kemdikbud.go.id/pendidikan/npsn/${encodeURIComponent(String(id.npsn).trim())}` : `https://referensi.data.kemdikbud.go.id/`}" target="_blank" rel="noopener noreferrer">
+                  Cek NPSN di Kemendikdasmen ↗
+                </a>
+                <a class="btn btn-sm" href="https://sekolah.data.kemdikbud.go.id/" target="_blank" rel="noopener noreferrer">
+                  Data Sekolah Kita ↗
+                </a>
+              </div>
+              <div class="form-hint" style="margin-top:6px;">
+                Kemendikdasmen tidak menyediakan API publik otomatis untuk mengunduh file gambar logo. Gunakan tombol di atas untuk memverifikasi data sekolah berdasarkan NPSN, lalu unggah logo resmi sekolah Anda.
+              </div>
+            </div>
+          </div>
+
+          <!-- Foto Pengguna -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Foto Pengguna</h3>
+                <div class="card-subtitle">Profil akun: <strong>${esc((currentSession && currentSession.username) || "-")}</strong> (${isAdmin() ? "Master Admin" : "User / Guru"})</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="media-upload-box">
+                <div class="photo-preview-frame">
+                  ${renderAvatarInner(currentSession && currentSession.foto, (currentSession && currentSession.nama) || id.namaGuru)}
+                </div>
+                <div class="media-upload-actions">
+                  <div style="font-weight:700;color:var(--primary-dark);font-size:13.5px;">${esc((currentSession && currentSession.nama) || id.namaGuru)}</div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-sm btn-primary" id="btnUploadUserPhoto">Upload Foto</button>
+                    ${currentSession && currentSession.foto ? `<button type="button" class="btn btn-sm btn-danger" id="btnRemoveUserPhoto">Hapus Foto</button>` : ""}
+                  </div>
+                  <div class="form-hint">Format JPG/PNG/WEBP. Otomatis dipotong persegi &amp; tampil di sidebar, beranda, dan daftar pengguna.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Pratinjau Kop Surat</h3>
+                <div class="card-subtitle">Tampilan pada dokumen cetak PDF &amp; Word</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="kop-preview-box">
+                ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? `<img src="${esc(id.logoSekolah)}" alt="Logo Sekolah">` : ""}
+                <div class="kop-preview-text">
+                  <div style="font-size:11px;font-weight:700;text-transform:uppercase;">${esc(id.instansi)}</div>
+                  <div style="font-size:11px;font-weight:700;text-transform:uppercase;">${esc(id.dinas)}</div>
+                  <div style="font-size:15px;font-weight:800;text-transform:uppercase;color:var(--primary-dark);margin:2px 0;">${esc(id.sekolah)}</div>
+                  <div style="font-size:11px;color:var(--ink-muted);">${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Cadangan &amp; Pulihkan Data</h3>
+                <div class="card-subtitle">Pindahkan seluruh administrasi antar komputer atau simpan arsip tahunan</div>
+              </div>
+            </div>
+            <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
+              <button class="btn btn-primary" id="btnBackupJson2" style="width:100%;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                Unduh Backup JSON (.json)
+              </button>
+              <button class="btn" id="btnRestoreJson" style="width:100%;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Pulihkan dari File JSON
+              </button>
+              <hr style="border:none;border-top:1px solid var(--border);margin:6px 0;">
+              ${isAdmin() ? `
+                <button class="btn btn-danger" id="btnResetDefault" style="width:100%;">
+                  Reset Semua ke Data Awal Kurikulum Merdeka
+                </button>
+                <div class="form-hint">Perhatian (Master Admin): Reset akan mengembalikan seluruh CP, TP, ATP, KKTP, Prota, Prosem, dan Identitas ke data bawaan.</div>
+              ` : `
+                <div class="callout" style="margin:0;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <div>Fitur <strong>Reset Data Awal</strong> dan <strong>Kelola Pengguna</strong> hanya dapat diakses oleh akun <strong>Master Admin</strong>.</div>
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==================== VIEW: MODUL AJAR (PEMBELAJARAN MENDALAM) ====================
+  function viewModulAjar() {
+    if (!window.SIAP_MODUL) {
+      return `<div class="card"><div class="card-body">Modul generator Pembelajaran Mendalam belum termuat.</div></div>`;
+    }
+    const gradeTps = getGradeTps(ui.grade);
+    const activeTp = ui.modulTpId ? gradeTps.find(t => t.id === ui.modulTpId) : null;
+
+    if (activeTp) {
+      return viewModulDetail(activeTp);
+    }
+
+    const q = ui.modulSearch.trim().toLowerCase();
+    const filtered = gradeTps.filter(tp => {
+      if (ui.modulSemesterFilter !== "all" && String(tp.semester) !== String(ui.modulSemesterFilter)) return false;
+      if (!q) return true;
+      return [tp.code, tp.bab, tp.tp, tp.ayat, tp.subelemen].join(" ").toLowerCase().includes(q);
+    });
+
+    const cards = filtered.map(tp => {
+      const m = ensureModul(tp);
+      const el = getElemenById(tp.elemenId);
+      return `
+        <div class="modul-card">
+          <div class="modul-card-head">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="badge-code">${esc(tp.code)}</span>
+              <span class="badge ${tp.semester === 1 ? 'badge-el-1' : 'badge-gold'}">Smt ${tp.semester}</span>
+            </div>
+            <span class="badge ${m.customized ? 'badge-ok' : 'badge-el-4'}" style="font-size:10.5px;">
+              ${m.customized ? '✓ Disesuaikan' : 'Otomatis'}
+            </span>
+          </div>
+          <h4>${esc(tp.bab)}</h4>
+          <p>${esc(tp.tp)}</p>
+          <div class="modul-card-meta">
+            <span class="badge ${el.badgeClass}" style="font-size:10.5px;">${esc(el.nama)}</span>
+            <span class="badge" style="background:var(--bg-subtle);color:var(--ink-secondary);font-size:10.5px;">${m.dpl.length} DPL</span>
+            <span class="badge" style="background:var(--bg-subtle);color:var(--ink-secondary);font-size:10.5px;">${tp.jp} JP / ${m.pertemuan} Pert.</span>
+          </div>
+          <div style="font-size:11.2px;color:var(--ink-muted);">
+            <strong>Model:</strong> ${esc(m.praktikPedagogis)}
+          </div>
+          <div class="modul-card-foot">
+            <button class="btn btn-sm btn-primary" data-open-modul="${tp.id}|preview">Buka Modul</button>
+            <button class="btn btn-sm" data-open-modul="${tp.id}|edit">Edit</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="callout callout-navy no-print">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <div>
+          <strong>Format Terbaru Pembelajaran Mendalam (Deep Learning) Kemendikdasmen:</strong>
+          Setiap TP otomatis memiliki draf Modul Ajar lengkap mencakup <em>Identifikasi Murid &amp; Materi</em>, <strong>8 Dimensi Profil Lulusan (DPL)</strong>, <em>4 Pilar Desain Pembelajaran</em>, tahapan <strong>Memahami – Mengaplikasi – Merefleksi</strong> (<em>Berkesadaran, Bermakna, Menggembirakan</em>), <em>Asesmen Awal/Proses/Akhir</em>, serta <em>Lampiran LKPD &amp; Rubrik KKTP</em>.
+        </div>
+      </div>
+
+      <div class="toolbar no-print">
+        <div class="toolbar-group">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" class="input" id="modulSearchInput" placeholder="Cari bab, kode TP, ayat..." value="${esc(ui.modulSearch)}">
+          </div>
+          <select class="select" id="modulSemFilter">
+            <option value="all" ${ui.modulSemesterFilter === "all" ? "selected" : ""}>Semua Semester</option>
+            <option value="1" ${ui.modulSemesterFilter === "1" ? "selected" : ""}>Semester 1 (Ganjil)</option>
+            <option value="2" ${ui.modulSemesterFilter === "2" ? "selected" : ""}>Semester 2 (Genap)</option>
+          </select>
+        </div>
+        <span class="badge badge-ok" style="padding:6px 12px;">Kelas ${GRADE_ROMAN[ui.grade]} • ${filtered.length} Modul Tersedia</span>
+      </div>
+
+      <div class="modul-grid">
+        ${cards || `<div class="card"><div class="card-body" style="color:var(--ink-muted);">Tidak ada modul ajar yang cocok dengan pencarian.</div></div>`}
+      </div>
+    `;
+  }
+
+  function viewModulDetail(tp) {
+    const id = state.identity;
+    const m = ensureModul(tp);
+    const k = ensureKktp(tp);
+    const el = getElemenById(tp.elemenId);
+    const dplList = window.SIAP_MODUL.DPL_LIST;
+    const prinsipList = window.SIAP_MODUL.PRINSIP_LIST;
+
+    const topBar = `
+      <div class="toolbar no-print">
+        <div class="toolbar-group">
+          <button class="btn btn-sm" id="btnBackModulList">
+            ← Kembali ke Daftar Modul
+          </button>
+          <span class="badge-code">${esc(tp.code)}</span>
+          <span class="badge ${m.customized ? 'badge-ok' : 'badge-gold'}">${m.customized ? 'Sudah Disesuaikan' : 'Draf Otomatis'}</span>
+        </div>
+        <div class="toolbar-group">
+          <button class="btn btn-sm" id="btnRegenModul" title="Buat ulang dari data terbaru CP/TP/KKTP">↻ Buat Ulang Otomatis</button>
+          <button class="btn btn-sm btn-gold" id="btnPrintModul">Cetak / PDF</button>
+          <button class="btn btn-sm btn-primary" id="btnWordModul">Ekspor Word (.doc)</button>
+        </div>
+      </div>
+
+      <div class="tabs no-print">
+        <button class="tab-btn ${ui.modulTab === "preview" ? "active" : ""}" data-modul-tab="preview">Pratinjau Dokumen Resmi</button>
+        <button class="tab-btn ${ui.modulTab === "edit" ? "active" : ""}" data-modul-tab="edit">Edit Isi Modul Ajar</button>
+      </div>
+    `;
+
+    if (ui.modulTab === "edit") {
+      return `
+        ${topBar}
+        <form id="modulEditorForm">
+          <div class="modul-editor-group">
+            <h4>A &amp; B. Identitas &amp; Tahap Identifikasi</h4>
+            <div class="form-grid">
+              <div class="form-field">
+                <label>Topik Kontekstual</label>
+                <input class="input" name="topikKontekstual" value="${esc(m.topikKontekstual)}">
+              </div>
+              <div class="form-field">
+                <label>Jumlah Pertemuan</label>
+                <input type="number" min="1" max="12" class="input" name="pertemuan" value="${m.pertemuan}">
+              </div>
+              <div class="form-field full">
+                <label>Identifikasi Murid (Kesiapan, Minat &amp; Kebutuhan Belajar)</label>
+                <textarea class="textarea" name="identifikasiMurid" style="min-height:84px;">${esc(m.identifikasiMurid)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Analisis Materi Pelajaran</label>
+                <textarea class="textarea" name="analisisMateri" style="min-height:84px;">${esc(m.analisisMateri)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>8 Dimensi Profil Lulusan (Pilih 2–4 yang paling relevan)</label>
+                <div class="dpl-checkbox-grid">
+                  ${dplList.map(d => `
+                    <label class="dpl-checkbox-item">
+                      <input type="checkbox" name="dpl" value="${d.id}" ${m.dpl.includes(d.id) ? "checked" : ""}>
+                      <span><strong>${esc(d.kode)}:</strong> ${esc(d.full)}</span>
+                    </label>
+                  `).join("")}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="modul-editor-group">
+            <h4>C. Desain Pembelajaran (4 Pilar Kerangka Pembelajaran Mendalam)</h4>
+            <div class="form-grid">
+              <div class="form-field full">
+                <label>Capaian Pembelajaran (CP) Terkait</label>
+                <textarea class="textarea" name="cpTeks" style="min-height:70px;">${esc(m.cpTeks)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Lintas Disiplin Ilmu</label>
+                <input class="input" name="lintasDisiplin" value="${esc(m.lintasDisiplin)}">
+              </div>
+              <div class="form-field">
+                <label>Praktik Pedagogis (Model / Metode)</label>
+                <input class="input" name="praktikPedagogis" value="${esc(m.praktikPedagogis)}">
+              </div>
+              <div class="form-field">
+                <label>Kemitraan Pembelajaran</label>
+                <input class="input" name="kemitraan" value="${esc(m.kemitraan)}">
+              </div>
+              <div class="form-field full">
+                <label>Lingkungan Pembelajaran</label>
+                <textarea class="textarea" name="lingkunganBelajar" style="min-height:66px;">${esc(m.lingkunganBelajar)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Pemanfaatan Digital</label>
+                <textarea class="textarea" name="pemanfaatanDigital" style="min-height:66px;">${esc(m.pemanfaatanDigital)}</textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="modul-editor-group">
+            <h4>D. Pengalaman Belajar (Prinsip &amp; Langkah Pembelajaran)</h4>
+            <div class="form-field full mb-12">
+              <label>Prinsip Pembelajaran Mendalam</label>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                ${prinsipList.map(p => `
+                  <label class="dpl-checkbox-item" style="padding:7px 12px;">
+                    <input type="checkbox" name="prinsip" value="${p.id}" ${(m.prinsipAktif || []).includes(p.id) ? "checked" : ""}>
+                    <strong>${esc(p.nama)}</strong>
+                  </label>
+                `).join("")}
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="form-field full">
+                <label>Pertanyaan Pemantik</label>
+                <textarea class="textarea" name="pertanyaanPemantik" style="min-height:70px;">${esc(m.pertanyaanPemantik)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Kegiatan Awal (Pendahuluan)</label>
+                <textarea class="textarea" name="kegiatanAwal" style="min-height:90px;">${esc(m.kegiatanAwal)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Tahap 1 — Memahami (Understanding)</label>
+                <textarea class="textarea" name="langkahMemahami" style="min-height:105px;">${esc(m.langkahMemahami)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Tahap 2 — Mengaplikasi (Applying)</label>
+                <textarea class="textarea" name="langkahMengaplikasi" style="min-height:105px;">${esc(m.langkahMengaplikasi)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Tahap 3 — Merefleksi (Reflecting)</label>
+                <textarea class="textarea" name="langkahMerefleksi" style="min-height:95px;">${esc(m.langkahMerefleksi)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Kegiatan Penutup</label>
+                <textarea class="textarea" name="kegiatanPenutup" style="min-height:80px;">${esc(m.kegiatanPenutup)}</textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="modul-editor-group">
+            <h4>E. Asesmen &amp; F. Lampiran</h4>
+            <div class="form-grid">
+              <div class="form-field full">
+                <label>Asesmen Awal (Diagnostik / Assessment for Learning)</label>
+                <textarea class="textarea" name="asesmenAwal" style="min-height:66px;">${esc(m.asesmenAwal)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Asesmen Proses (Formatif / Assessment as Learning)</label>
+                <textarea class="textarea" name="asesmenProses" style="min-height:66px;">${esc(m.asesmenProses)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Asesmen Akhir (Sumatif / Assessment of Learning)</label>
+                <textarea class="textarea" name="asesmenAkhir" style="min-height:66px;">${esc(m.asesmenAkhir)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Pengayaan &amp; Remedial</label>
+                <textarea class="textarea" name="pengayaanRemedial" style="min-height:76px;">${esc(m.pengayaanRemedial)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Ringkasan LKPD (Lembar Kerja Peserta Didik)</label>
+                <textarea class="textarea" name="lkpdRingkas" style="min-height:110px;">${esc(m.lkpdRingkas)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Bahan Bacaan Guru &amp; Murid</label>
+                <textarea class="textarea" name="bahanBacaan" style="min-height:76px;">${esc(m.bahanBacaan)}</textarea>
+              </div>
+              <div class="form-field full">
+                <label>Refleksi Guru</label>
+                <textarea class="textarea" name="refleksiGuru" style="min-height:76px;">${esc(m.refleksiGuru)}</textarea>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-bottom:24px;">
+            <button type="button" class="btn" data-modul-tab="preview">Batal</button>
+            <button type="submit" class="btn btn-primary">Simpan Perubahan Modul</button>
+          </div>
+        </form>
+      `;
+    }
+
+    // Preview Official Document Mode
+    return `
+      ${topBar}
+      ${renderPrintHeader(`PERENCANAAN PEMBELAJARAN MENDALAM (MODUL AJAR)`, `${id.mapel} • ${tp.bab} (TP ${tp.code})`)}
+
+      <div class="modul-doc">
+        <div class="modul-doc-banner">
+          <div class="modul-doc-eyebrow">Perencanaan Pembelajaran Mendalam (Deep Learning) • Kemendikdasmen</div>
+          <h2>${esc(tp.bab)}</h2>
+          <p><strong>${esc(id.mapel)}</strong> • Kelas ${GRADE_ROMAN[tp.grade]} / Fase D • Semester ${tp.semester} • ${tp.jp} JP (${m.pertemuan} Pertemuan × ${(Number(id.alokasiMinggu) || 2) * 40} menit)</p>
+        </div>
+
+        <div class="modul-section">
+          <h3 class="modul-section-title">A. Identitas Modul</h3>
+          <table class="modul-kv-table">
+            <tr><th>Satuan Pendidikan</th><td>${esc(id.sekolah)} ${id.npsn ? `(NPSN: ${esc(id.npsn)})` : ""}</td></tr>
+            <tr><th>Nama Penyusun</th><td>${esc(id.namaGuru)} ${id.nipGuru ? `• NIP. ${esc(id.nipGuru)}` : ""}</td></tr>
+            <tr><th>Mata Pelajaran / Elemen</th><td>${esc(id.mapel)} • <strong>${esc(el.nama)}</strong> (${esc(tp.subelemen)})</td></tr>
+            <tr><th>Fase / Kelas / Semester</th><td>Fase D / Kelas ${GRADE_ROMAN[tp.grade]} (${tp.grade}) / Semester ${tp.semester} (${tp.semester === 1 ? "Ganjil" : "Genap"})</td></tr>
+            <tr><th>Tahun Ajaran</th><td>${esc(id.tahunAjaran)}</td></tr>
+            <tr><th>Alokasi Waktu</th><td>${tp.jp} JP (${m.durasiMenit} menit) • ${m.pertemuan} Pertemuan</td></tr>
+            <tr><th>Referensi Ayat Alkitab</th><td><strong>${esc(tp.ayat || "-")}</strong></td></tr>
+          </table>
+        </div>
+
+        <div class="modul-section">
+          <h3 class="modul-section-title">B. Tahap Identifikasi</h3>
+          <table class="modul-kv-table">
+            <tr><th>Identifikasi Murid</th><td><div class="modul-pre">${esc(m.identifikasiMurid)}</div></td></tr>
+            <tr><th>Analisis Materi Pelajaran</th><td><div class="modul-pre">${esc(m.analisisMateri)}</div></td></tr>
+            <tr>
+              <th>8 Dimensi Profil Lulusan (DPL)</th>
+              <td>
+                <div style="font-size:11.8px;color:var(--ink-muted);margin-bottom:4px;">Dimensi yang dipilih sesuai fokus pembelajaran (${m.dpl.length} dimensi):</div>
+                <div class="dpl-grid">
+                  ${dplList.map(d => {
+                    const checked = m.dpl.includes(d.id);
+                    return `
+                      <div class="dpl-pill ${checked ? "checked" : ""}">
+                        <span class="dpl-check-mark">${checked ? "☑" : "☐"}</span>
+                        <span><strong>${esc(d.kode)}</strong><br>${esc(d.nama)}</span>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </td>
+            </tr>
+          </table>
+        </div>
+
+        <div class="modul-section">
+          <h3 class="modul-section-title">C. Desain Pembelajaran</h3>
+          <table class="modul-kv-table">
+            <tr><th>Capaian Pembelajaran (CP)</th><td>${esc(m.cpTeks)}</td></tr>
+            <tr><th>Lintas Disiplin Ilmu</th><td>${esc(m.lintasDisiplin)}</td></tr>
+            <tr><th>Tujuan Pembelajaran (TP)</th><td><strong>[${esc(tp.code)}]</strong> ${esc(tp.tp)}<br><span style="font-size:12px;color:var(--ink-muted);"><strong>Indikator:</strong> ${esc(tp.indikator)}</span></td></tr>
+            <tr><th>Topik Kontekstual</th><td>${esc(m.topikKontekstual)}</td></tr>
+            <tr><th>Praktik Pedagogis</th><td>${esc(m.praktikPedagogis)}</td></tr>
+            <tr><th>Kemitraan Pembelajaran</th><td>${esc(m.kemitraan)}</td></tr>
+            <tr><th>Lingkungan Pembelajaran</th><td><div class="modul-pre">${esc(m.lingkunganBelajar)}</div></td></tr>
+            <tr><th>Pemanfaatan Digital</th><td><div class="modul-pre">${esc(m.pemanfaatanDigital)}</div></td></tr>
+          </table>
+        </div>
+
+        <div class="modul-section">
+          <h3 class="modul-section-title">D. Pengalaman Belajar (Langkah-Langkah Pembelajaran)</h3>
+          <div class="prinsip-row">
+            <span style="font-size:12.5px;font-weight:700;color:var(--primary-dark);align-self:center;margin-right:4px;">Prinsip Pembelajaran:</span>
+            ${prinsipList.map(p => {
+              const active = (m.prinsipAktif || []).includes(p.id);
+              return `<span class="prinsip-badge ${active ? "" : "inactive"}">${active ? "✓" : "○"} ${esc(p.nama)}</span>`;
+            }).join("")}
+          </div>
+
+          <div class="phase-box">
+            <div class="phase-box-head"><strong>Pertanyaan Pemantik</strong></div>
+            <pre>${esc(m.pertanyaanPemantik)}</pre>
+          </div>
+          <div class="phase-box">
+            <div class="phase-box-head"><strong>Kegiatan Awal (Pendahuluan)</strong></div>
+            <pre>${esc(m.kegiatanAwal)}</pre>
+          </div>
+          <div class="phase-box phase-memahami">
+            <div class="phase-box-head"><strong>1. Memahami (Understanding)</strong><span class="badge badge-el-1" style="font-size:10.5px;">Berkesadaran &amp; Bermakna</span></div>
+            <pre>${esc(m.langkahMemahami)}</pre>
+          </div>
+          <div class="phase-box phase-mengaplikasi">
+            <div class="phase-box-head"><strong>2. Mengaplikasi (Applying)</strong><span class="badge badge-ok" style="font-size:10.5px;">Bermakna &amp; Menggembirakan</span></div>
+            <pre>${esc(m.langkahMengaplikasi)}</pre>
+          </div>
+          <div class="phase-box phase-merefleksi">
+            <div class="phase-box-head"><strong>3. Merefleksi (Reflecting)</strong><span class="badge badge-gold" style="font-size:10.5px;">Berkesadaran &amp; Bermakna</span></div>
+            <pre>${esc(m.langkahMerefleksi)}</pre>
+          </div>
+          <div class="phase-box">
+            <div class="phase-box-head"><strong>Kegiatan Penutup</strong></div>
+            <pre>${esc(m.kegiatanPenutup)}</pre>
+          </div>
+        </div>
+
+        <div class="modul-section">
+          <h3 class="modul-section-title">E. Asesmen Pembelajaran</h3>
+          <table class="modul-kv-table">
+            <tr><th>Asesmen Awal<br><span style="font-weight:500;font-size:11.5px;">(Assessment for Learning)</span></th><td><div class="modul-pre">${esc(m.asesmenAwal)}</div></td></tr>
+            <tr><th>Asesmen Proses<br><span style="font-weight:500;font-size:11.5px;">(Assessment as Learning)</span></th><td><div class="modul-pre">${esc(m.asesmenProses)}</div></td></tr>
+            <tr><th>Asesmen Akhir<br><span style="font-weight:500;font-size:11.5px;">(Assessment of Learning)</span></th><td><div class="modul-pre">${esc(m.asesmenAkhir)}</div></td></tr>
+            <tr><th>Pengayaan &amp; Remedial</th><td><div class="modul-pre">${esc(m.pengayaanRemedial)}</div></td></tr>
+          </table>
+        </div>
+
+        <div class="modul-section" style="margin-bottom:0;">
+          <h3 class="modul-section-title">F. Lampiran</h3>
+          <table class="modul-kv-table" style="margin-bottom:12px;">
+            <tr><th>Lembar Kerja Peserta Didik (LKPD)</th><td><div class="modul-pre">${esc(m.lkpdRingkas)}</div></td></tr>
+            <tr><th>Bahan Bacaan Guru &amp; Murid</th><td><div class="modul-pre">${esc(m.bahanBacaan)}</div></td></tr>
+            <tr><th>Refleksi Guru</th><td><div class="modul-pre">${esc(m.refleksiGuru)}</div></td></tr>
+          </table>
+
+          <div style="font-weight:700;font-size:12.5px;color:var(--primary-dark);margin-bottom:6px;">Rubrik Penilaian KKTP (Tersinkronisasi Otomatis dari Menu KKTP — TP ${esc(tp.code)})</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Baru Berkembang</th>
+                <th>Layak</th>
+                <th>Cakap (Tuntas)</th>
+                <th>Mahir</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="kktp-level-1" style="font-size:12px;">${esc(k.rubrik.baru)}</td>
+                <td class="kktp-level-2" style="font-size:12px;">${esc(k.rubrik.layak)}</td>
+                <td class="kktp-level-3" style="font-size:12px;">${esc(k.rubrik.cakap)}</td>
+                <td class="kktp-level-4" style="font-size:12px;">${esc(k.rubrik.mahir)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      ${renderPrintSignature()}
+    `;
+  }
+
+  // ==================== VIEW 9: KELOLA PENGGUNA (MASTER ADMIN) ====================
+  function viewUsers() {
+    const users = window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+    const total = users.length;
+    const adminCount = users.filter(u => u.role === "admin").length;
+    const userCount = users.filter(u => u.role === "user").length;
+    const activeCount = users.filter(u => u.aktif).length;
+
+    const rows = users.map(u => {
+      const isSelf = currentSession && currentSession.userId === u.id;
+      return `
+        <tr>
+          <td>
+            <div class="user-row-wrap">
+              <div class="table-avatar">${renderAvatarInner(u.foto, u.nama)}</div>
+              <div>
+                <div class="cell-title">${esc(u.nama)} ${isSelf ? '<span class="badge badge-gold" style="margin-left:4px;">Anda</span>' : ''}</div>
+                <div class="cell-sub">${esc(u.email || "-")}</div>
+              </div>
+            </div>
+          </td>
+          <td><span class="badge-code">${esc(u.username)}</span></td>
+          <td class="center">
+            <span class="badge ${u.role === "admin" ? "badge-gold" : "badge-el-1"}">
+              ${u.role === "admin" ? "Master Admin" : "User (Guru)"}
+            </span>
+          </td>
+          <td>${esc(u.sekolah || "-")}</td>
+          <td class="center">
+            <button class="kktp-check ${u.aktif ? "memadai" : "belum"}" data-toggle-user="${u.id}" title="Klik untuk aktif/nonaktifkan akun">
+              ${u.aktif ? "✓ Aktif" : "✗ Nonaktif"}
+            </button>
+          </td>
+          <td class="center" style="font-size:12px;color:var(--ink-muted);">${esc(u.createdAt || "-")}</td>
+          <td class="actions-col">
+            <div class="actions-group">
+              <button class="btn btn-sm btn-icon" title="Edit / Reset Sandi" data-edit-user="${u.id}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+              </button>
+              <button class="btn btn-sm btn-icon btn-danger" title="Hapus Akun" data-del-user="${u.id}" ${isSelf ? "disabled" : ""}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    return `
+      <div class="callout callout-navy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <div>
+          <strong>Panel Master Admin — Template Manajemen Akun SIAP-PAK-SMP.</strong>
+          Data akun disimpan secara lokal di browser (<code>localStorage</code>). Untuk penerapan daring multi-sekolah, modul <code>auth.js</code> dapat dihubungkan ke backend/database Anda.
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div><div class="kpi-label">Total Akun</div><div class="kpi-value">${total}</div><div class="kpi-meta">${activeCount} akun aktif</div></div>
+          <div class="kpi-icon" style="background:var(--primary-soft);color:var(--primary);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></div>
+        </div>
+        <div class="kpi-card">
+          <div><div class="kpi-label">User (Guru)</div><div class="kpi-value">${userCount}</div><div class="kpi-meta">Akses perangkat ajar</div></div>
+          <div class="kpi-icon" style="background:var(--sage-soft);color:var(--sage);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
+        </div>
+        <div class="kpi-card">
+          <div><div class="kpi-label">Master Admin</div><div class="kpi-value">${adminCount}</div><div class="kpi-meta">Akses penuh sistem</div></div>
+          <div class="kpi-icon" style="background:var(--gold-soft);color:var(--gold);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+        </div>
+        <div class="kpi-card">
+          <div><div class="kpi-label">Status Aktif</div><div class="kpi-value">${activeCount}</div><div class="kpi-meta">${total - activeCount} nonaktif</div></div>
+          <div class="kpi-icon" style="background:var(--el-3-bg);color:var(--el-3);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <button class="btn btn-sm" id="btnResetUsersDemo">Reset Akun Demo</button>
+        </div>
+        <button class="btn btn-primary" id="btnAddUser">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          Tambah Pengguna Baru
+        </button>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Daftar Akun Pengguna SIAP-PAK-SMP</h3>
+            <div class="card-subtitle">Kelola akun User (Guru PAK-BP) dan Master Admin</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Nama &amp; Email</th>
+                <th style="width:130px;">Username</th>
+                <th class="center" style="width:130px;">Peran</th>
+                <th>Satuan Pendidikan</th>
+                <th class="center" style="width:120px;">Status</th>
+                <th class="center" style="width:110px;">Dibuat</th>
+                <th class="actions-col">Aksi</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function openUserModal(existingUser) {
+    const isEdit = !!existingUser;
+    const u = existingUser || {
+      username: "", nama: "", email: "", role: "user",
+      sekolah: state.identity.sekolah || "", aktif: true
+    };
+    openModal(
+      isEdit ? `Edit Pengguna — ${u.username}` : "Tambah Pengguna Baru",
+      `
+        <form id="userForm" class="form-grid">
+          <div class="form-field">
+            <label>Username *</label>
+            <input class="input" name="username" required value="${esc(u.username)}" placeholder="cth: budi.pak">
+          </div>
+          <div class="form-field">
+            <label>Peran Akun *</label>
+            <select class="select" name="role">
+              <option value="user" ${u.role === "user" ? "selected" : ""}>User (Guru PAK-BP)</option>
+              <option value="admin" ${u.role === "admin" ? "selected" : ""}>Master Admin</option>
+            </select>
+          </div>
+          <div class="form-field full">
+            <label>Nama Lengkap *</label>
+            <input class="input" name="nama" required value="${esc(u.nama)}" placeholder="cth: Budi Santoso, S.Th.">
+          </div>
+          <div class="form-field">
+            <label>Email</label>
+            <input type="email" class="input" name="email" value="${esc(u.email)}" placeholder="nama@sekolah.sch.id">
+          </div>
+          <div class="form-field">
+            <label>Satuan Pendidikan</label>
+            <input class="input" name="sekolah" value="${esc(u.sekolah)}">
+          </div>
+          <div class="form-field full">
+            <label>${isEdit ? "Kata Sandi Baru (Kosongkan jika tidak diubah)" : "Kata Sandi *"}</label>
+            <input type="password" class="input" name="password" ${isEdit ? "" : "required"} placeholder="${isEdit ? "Biarkan kosong untuk tetap pakai sandi lama" : "Minimal 4 karakter"}">
+          </div>
+        </form>
+      `,
+      `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave">${isEdit ? "Simpan Perubahan" : "Buat Akun"}</button>
+      `
+    );
+    document.getElementById("modalCancel").onclick = closeModal;
+    document.getElementById("modalSave").onclick = () => {
+      const form = document.getElementById("userForm");
+      if (!form.reportValidity()) return;
+      const fd = new FormData(form);
+      const payload = {
+        username: fd.get("username"),
+        nama: fd.get("nama"),
+        email: fd.get("email"),
+        role: fd.get("role"),
+        sekolah: fd.get("sekolah"),
+        password: fd.get("password")
+      };
+      const res = isEdit
+        ? window.SIAP_AUTH.updateUser(u.id, payload)
+        : window.SIAP_AUTH.addUser(payload);
+      if (!res.ok) {
+        alert(res.message);
+        return;
+      }
+      if (isEdit && currentSession && currentSession.userId === u.id) {
+        currentSession = window.SIAP_AUTH.getSession();
+      }
+      showToast(isEdit ? `Akun "${res.user.username}" diperbarui.` : `Akun "${res.user.username}" berhasil dibuat.`);
+      closeModal();
+      renderCurrentPage();
+    };
+  }
+
+  // ==================== LOGIN SCREEN CONTROLLER ====================
+  function setLoginRole(role) {
+    selectedLoginRole = role === "admin" ? "admin" : "user";
+    document.querySelectorAll("#loginRoleTabs .login-role-tab").forEach(tab => {
+      const active = tab.dataset.loginRole === selectedLoginRole;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    const submitBtn = document.getElementById("loginSubmitBtn");
+    const roleHint = document.getElementById("loginRoleHint");
+    if (submitBtn) {
+      submitBtn.textContent = selectedLoginRole === "admin"
+        ? "Masuk sebagai Master Admin"
+        : "Masuk sebagai User (Guru)";
+      submitBtn.classList.toggle("admin-mode", selectedLoginRole === "admin");
+    }
+    if (roleHint) {
+      roleHint.textContent = selectedLoginRole === "admin"
+        ? "Akses Penuh & Kelola Pengguna"
+        : "Akses Perangkat Guru";
+    }
+    const errEl = document.getElementById("loginError");
+    if (errEl) errEl.style.display = "none";
+  }
+
+  function showLoginScreen() {
+    syncBrandLogos();
+    const loginScreen = document.getElementById("loginScreen");
+    const appShell = document.getElementById("appShell");
+    if (loginScreen) loginScreen.style.display = "flex";
+    if (appShell) appShell.style.display = "none";
+    const errEl = document.getElementById("loginError");
+    if (errEl) errEl.style.display = "none";
+    setLoginRole(selectedLoginRole);
+  }
+
+  function enterApp(session) {
+    currentSession = session;
+    const loginScreen = document.getElementById("loginScreen");
+    const appShell = document.getElementById("appShell");
+    if (loginScreen) loginScreen.style.display = "none";
+    if (appShell) appShell.style.display = "flex";
+    if (ui.page === "users" && !isAdmin()) ui.page = "dashboard";
+    navigate(ui.page);
+  }
+
+  // ==================== MODALS (CRUD) ====================
+  function openCpUmumModal() {
+    openModal(
+      "Edit CP Umum & Rasional Fase D",
+      `
+        <form id="cpUmumForm" class="form-grid">
+          <div class="form-field full">
+            <label>Rujukan Regulasi</label>
+            <input class="input" name="regulasi" value="${esc(state.cpUmum.regulasi)}">
+          </div>
+          <div class="form-field full">
+            <label>Rasional Fase D</label>
+            <textarea class="textarea" name="rasional" style="min-height:110px;">${esc(state.cpUmum.rasional)}</textarea>
+          </div>
+          <div class="form-field full">
+            <label>Deskripsi Capaian Pembelajaran Akhir Fase D</label>
+            <textarea class="textarea" name="teks" style="min-height:140px;">${esc(state.cpUmum.teks)}</textarea>
+          </div>
+        </form>
+      `,
+      `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave">Simpan CP</button>
+      `
+    );
+    document.getElementById("modalCancel").onclick = closeModal;
+    document.getElementById("modalSave").onclick = () => {
+      const fd = new FormData(document.getElementById("cpUmumForm"));
+      state.cpUmum.regulasi = fd.get("regulasi").trim();
+      state.cpUmum.rasional = fd.get("rasional").trim();
+      state.cpUmum.teks = fd.get("teks").trim();
+      saveState("CP Umum Fase D berhasil diperbarui.");
+      closeModal();
+      renderCurrentPage();
+    };
+  }
+
+  function openSubCpModal(elId, subId) {
+    const el = state.elemen.find(e => e.id === elId);
+    const sub = el && el.subelemen.find(s => s.id === subId);
+    if (!el || !sub) return;
+    openModal(
+      `Edit Subelemen CP — ${el.nama}`,
+      `
+        <form id="subCpForm" class="form-grid">
+          <div class="form-field full">
+            <label>Nama Subelemen</label>
+            <input class="input" name="nama" value="${esc(sub.nama)}">
+          </div>
+          <div class="form-field full">
+            <label>Rumusan Capaian Pembelajaran</label>
+            <textarea class="textarea" name="cp" style="min-height:120px;">${esc(sub.cp)}</textarea>
+          </div>
+        </form>
+      `,
+      `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave">Simpan</button>
+      `
+    );
+    document.getElementById("modalCancel").onclick = closeModal;
+    document.getElementById("modalSave").onclick = () => {
+      const fd = new FormData(document.getElementById("subCpForm"));
+      sub.nama = fd.get("nama").trim();
+      sub.cp = fd.get("cp").trim();
+      saveState("Subelemen CP berhasil diperbarui.");
+      closeModal();
+      renderCurrentPage();
+    };
+  }
+
+  function openTpModal(existingTp) {
+    const isEdit = !!existingTp;
+    const tp = existingTp || {
+      id: "tp-" + ui.grade + "-" + Date.now(),
+      grade: ui.grade,
+      semester: 1,
+      order: getGradeTps(ui.grade).length + 1,
+      code: `${ui.grade}.${getGradeTps(ui.grade).length + 1}`,
+      bab: "",
+      elemenId: state.elemen[0].id,
+      subelemen: state.elemen[0].subelemen[0].nama,
+      tp: "",
+      lingkupMateri: "",
+      indikator: "",
+      ayat: "",
+      dimensiP5: "Beriman & Bertakwa; Mandiri",
+      asesmen: "Diskusi, refleksi, tes tulis",
+      sumber: `Alkitab, Buku Siswa PAK-BP Kelas ${GRADE_ROMAN[ui.grade]}`,
+      jp: 4
+    };
+
+    const currentEl = getElemenById(tp.elemenId);
+
+    openModal(
+      isEdit ? `Edit TP ${tp.code} (Kelas ${GRADE_ROMAN[tp.grade]})` : `Tambah TP Baru (Kelas ${GRADE_ROMAN[ui.grade]})`,
+      `
+        <form id="tpForm" class="form-grid">
+          <div class="form-field">
+            <label>Kode TP *</label>
+            <input class="input" name="code" required value="${esc(tp.code)}" placeholder="cth: 7.15">
+          </div>
+          <div class="form-field">
+            <label>Semester *</label>
+            <select class="select" name="semester">
+              <option value="1" ${tp.semester === 1 ? "selected" : ""}>Semester 1 (Ganjil)</option>
+              <option value="2" ${tp.semester === 2 ? "selected" : ""}>Semester 2 (Genap)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Elemen CP</label>
+            <select class="select" name="elemenId" id="tpModalElemen">
+              ${state.elemen.map(el => `<option value="${el.id}" ${el.id === tp.elemenId ? "selected" : ""}>${esc(el.nama)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Subelemen</label>
+            <select class="select" name="subelemen" id="tpModalSub">
+              ${currentEl.subelemen.map(s => `<option value="${esc(s.nama)}" ${s.nama === tp.subelemen ? "selected" : ""}>${esc(s.nama)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field full">
+            <label>Bab / Judul Topik *</label>
+            <input class="input" name="bab" required value="${esc(tp.bab)}" placeholder="cth: Bab 15: Kasih yang Mengubahkan">
+          </div>
+          <div class="form-field full">
+            <label>Rumusan Tujuan Pembelajaran (TP) *</label>
+            <textarea class="textarea" name="tp" required>${esc(tp.tp)}</textarea>
+          </div>
+          <div class="form-field full">
+            <label>Lingkup Materi</label>
+            <input class="input" name="lingkupMateri" value="${esc(tp.lingkupMateri)}">
+          </div>
+          <div class="form-field full">
+            <label>Indikator Ketercapaian (untuk ATP)</label>
+            <textarea class="textarea" name="indikator" style="min-height:60px;">${esc(tp.indikator)}</textarea>
+          </div>
+          <div class="form-field">
+            <label>Referensi Ayat Alkitab</label>
+            <input class="input" name="ayat" value="${esc(tp.ayat)}" placeholder="cth: Yohanes 3:16">
+          </div>
+          <div class="form-field">
+            <label>Alokasi Waktu (JP) *</label>
+            <input type="number" min="1" max="24" class="input" name="jp" required value="${tp.jp}">
+          </div>
+          <div class="form-field">
+            <label>Dimensi Profil Pelajar Pancasila</label>
+            <input class="input" name="dimensiP5" value="${esc(tp.dimensiP5)}">
+          </div>
+          <div class="form-field">
+            <label>Bentuk Asesmen</label>
+            <input class="input" name="asesmen" value="${esc(tp.asesmen)}">
+          </div>
+          <div class="form-field full">
+            <label>Sumber Belajar</label>
+            <input class="input" name="sumber" value="${esc(tp.sumber)}">
+          </div>
+        </form>
+      `,
+      `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave">${isEdit ? "Simpan Perubahan" : "Tambahkan TP"}</button>
+      `
+    );
+
+    const elSelect = document.getElementById("tpModalElemen");
+    const subSelect = document.getElementById("tpModalSub");
+    elSelect.onchange = () => {
+      const selected = getElemenById(elSelect.value);
+      subSelect.innerHTML = selected.subelemen.map(s => `<option value="${esc(s.nama)}">${esc(s.nama)}</option>`).join("");
+    };
+
+    document.getElementById("modalCancel").onclick = closeModal;
+    document.getElementById("modalSave").onclick = () => {
+      const form = document.getElementById("tpForm");
+      if (!form.reportValidity()) return;
+      const fd = new FormData(form);
+      const updated = {
+        ...tp,
+        code: fd.get("code").trim(),
+        semester: Number(fd.get("semester")),
+        elemenId: fd.get("elemenId"),
+        subelemen: fd.get("subelemen"),
+        bab: fd.get("bab").trim(),
+        tp: fd.get("tp").trim(),
+        lingkupMateri: fd.get("lingkupMateri").trim(),
+        indikator: fd.get("indikator").trim(),
+        ayat: fd.get("ayat").trim(),
+        jp: Math.max(1, Number(fd.get("jp")) || 2),
+        dimensiP5: fd.get("dimensiP5").trim(),
+        asesmen: fd.get("asesmen").trim(),
+        sumber: fd.get("sumber").trim()
+      };
+
+      if (isEdit) {
+        const idx = state.tpList.findIndex(x => x.id === tp.id);
+        if (idx >= 0) state.tpList[idx] = updated;
+        saveState(`TP ${updated.code} berhasil diperbarui.`);
+      } else {
+        state.tpList.push(updated);
+        state.kktp[updated.id] = window.SIPAK_DATA.buildDefaultKktpForTp(updated);
+        saveState(`TP ${updated.code} berhasil ditambahkan.`);
+      }
+      closeModal();
+      renderCurrentPage();
+    };
+  }
+
+  function openKktpModal(tpId) {
+    const tp = state.tpList.find(t => t.id === tpId);
+    if (!tp) return;
+    const k = ensureKktp(tp);
+
+    let fields = "";
+    if (ui.kktpMode === "rubrik") {
+      fields = `
+        <div class="form-field full"><label>Baru Berkembang</label><textarea class="textarea" name="baru">${esc(k.rubrik.baru)}</textarea></div>
+        <div class="form-field full"><label>Layak</label><textarea class="textarea" name="layak">${esc(k.rubrik.layak)}</textarea></div>
+        <div class="form-field full"><label>Cakap (Tuntas)</label><textarea class="textarea" name="cakap">${esc(k.rubrik.cakap)}</textarea></div>
+        <div class="form-field full"><label>Mahir</label><textarea class="textarea" name="mahir">${esc(k.rubrik.mahir)}</textarea></div>
+      `;
+    } else if (ui.kktpMode === "deskripsi") {
+      fields = k.deskripsi.map((d, i) => `
+        <div class="form-field full">
+          <label>Kriteria ${i + 1}</label>
+          <textarea class="textarea" name="desk_${i}" style="min-height:60px;">${esc(d.teks)}</textarea>
+        </div>
+      `).join("") + `
+        <div class="form-field full">
+          <label>Tambah Kriteria Baru (Opsional)</label>
+          <input class="input" name="desk_new" placeholder="Kosongkan jika tidak menambah...">
+        </div>
+      `;
+    } else {
+      fields = `
+        <div class="form-field full"><label>Ambang Ketuntasan (KKM / Nilai Minimal)</label><input type="number" min="50" max="100" class="input" name="kkm" value="${k.interval.kkm}"></div>
+        <div class="form-field full"><label>Interval 0–40% (Belum Mencapai)</label><textarea class="textarea" name="b1" style="min-height:60px;">${esc(k.interval.b1)}</textarea></div>
+        <div class="form-field full"><label>Interval 41–65% (Remedial Sebagian)</label><textarea class="textarea" name="b2" style="min-height:60px;">${esc(k.interval.b2)}</textarea></div>
+        <div class="form-field full"><label>Interval 66–85% (Sudah Mencapai)</label><textarea class="textarea" name="b3" style="min-height:60px;">${esc(k.interval.b3)}</textarea></div>
+        <div class="form-field full"><label>Interval 86–100% (Pengayaan)</label><textarea class="textarea" name="b4" style="min-height:60px;">${esc(k.interval.b4)}</textarea></div>
+      `;
+    }
+
+    openModal(
+      `Edit KKTP — ${tp.code} (${ui.kktpMode.toUpperCase()})`,
+      `<form id="kktpForm" class="form-grid">${fields}</form>`,
+      `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave">Simpan KKTP</button>
+      `
+    );
+
+    document.getElementById("modalCancel").onclick = closeModal;
+    document.getElementById("modalSave").onclick = () => {
+      const fd = new FormData(document.getElementById("kktpForm"));
+      if (ui.kktpMode === "rubrik") {
+        k.rubrik.baru = fd.get("baru").trim();
+        k.rubrik.layak = fd.get("layak").trim();
+        k.rubrik.cakap = fd.get("cakap").trim();
+        k.rubrik.mahir = fd.get("mahir").trim();
+      } else if (ui.kktpMode === "deskripsi") {
+        k.deskripsi.forEach((d, i) => {
+          d.teks = (fd.get(`desk_${i}`) || "").trim();
+        });
+        k.deskripsi = k.deskripsi.filter(d => d.teks.length > 0);
+        const extra = (fd.get("desk_new") || "").trim();
+        if (extra) k.deskripsi.push({ teks: extra, memadai: true });
+        if (k.deskripsi.length === 0) k.deskripsi.push({ teks: "Memahami tujuan pembelajaran.", memadai: true });
+      } else {
+        k.interval.kkm = Math.min(100, Math.max(50, Number(fd.get("kkm")) || 75));
+        k.interval.b1 = fd.get("b1").trim();
+        k.interval.b2 = fd.get("b2").trim();
+        k.interval.b3 = fd.get("b3").trim();
+        k.interval.b4 = fd.get("b4").trim();
+      }
+      saveState(`KKTP ${tp.code} berhasil diperbarui.`);
+      closeModal();
+      renderCurrentPage();
+    };
+  }
+
+  // ==================== WORD / PDF UPLOAD & AUTO-READER ====================
+  let pendingUploadTarget = null;
+
+  async function handleDocUpload(file, target) {
+    if (!window.SIPAK_IMPORTER) {
+      alert("Modul pembaca dokumen belum termuat.");
+      return;
+    }
+    openModal(
+      `Membaca File ${file.name}...`,
+      `<div style="text-align:center;padding:34px 16px;color:var(--ink-secondary);">
+        <div style="font-size:15px;font-weight:700;color:var(--primary-dark);margin-bottom:6px;">Sedang mengekstrak &amp; membaca isi dokumen...</div>
+        <div style="font-size:12.5px;color:var(--ink-muted);">Mohon tunggu sebentar. File Word (.docx/.doc) atau PDF diproses langsung di browser Anda.</div>
+      </div>`,
+      `<button class="btn" id="modalCancel">Tutup</button>`,
+      false
+    );
+    document.getElementById("modalCancel").onclick = closeModal;
+
+    try {
+      const extracted = await window.SIPAK_IMPORTER.readDocumentFile(file);
+      if (target === "cp") {
+        const parsed = window.SIPAK_IMPORTER.parseCP(extracted, state);
+        openCpImportPreview(extracted, parsed);
+      } else if (target === "tp" || target === "atp") {
+        const parsed = window.SIPAK_IMPORTER.parseTPorATP(extracted, state, target, ui.grade);
+        openTpAtpImportPreview(extracted, parsed, target);
+      } else if (target === "kktp") {
+        const parsed = window.SIPAK_IMPORTER.parseKKTP(extracted, state, ui.grade, ui.kktpMode);
+        openKktpImportPreview(extracted, parsed);
+      }
+    } catch (err) {
+      openModal(
+        "Gagal Membaca File",
+        `<div class="callout" style="background:var(--rose-soft);border-color:#EBC4CC;color:#7E2632;margin-bottom:0;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--rose);"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div><strong>Tidak dapat membaca "${esc(file.name)}":</strong><br>${esc(err.message || err)}</div>
+        </div>`,
+        `<button class="btn btn-primary" id="modalCancel">Mengerti</button>`,
+        false
+      );
+      document.getElementById("modalCancel").onclick = closeModal;
+    }
+  }
+
+  function renderImportMetaAndTabs(extracted, summaryText, tab) {
+    return `
+      <div class="import-meta-bar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge badge-el-1">${esc(extracted.format)}</span>
+          <strong>${esc(extracted.fileName)}</strong>
+          ${extracted.pageCount ? `<span style="color:var(--ink-muted);">(${extracted.pageCount} halaman)</span>` : ""}
+        </div>
+        <span class="badge badge-ok">${esc(summaryText)}</span>
+      </div>
+      <div class="tabs" style="margin-bottom:14px;">
+        <button class="tab-btn ${tab === "parsed" ? "active" : ""}" data-imp-tab="parsed">Hasil Baca Otomatis</button>
+        <button class="tab-btn ${tab === "raw" ? "active" : ""}" data-imp-tab="raw">Teks Asli Dokumen</button>
+      </div>
+    `;
+  }
+
+  function openCpImportPreview(extracted, parsed) {
+    let activeTab = "parsed";
+    const foundCount = (parsed.rasional ? 1 : 0) + (parsed.cpUmum ? 1 : 0) + parsed.subelemenUpdates.length;
+    const subChecked = parsed.subelemenUpdates.map(() => true);
+    let incReg = !!parsed.regulasi;
+    let incRas = !!parsed.rasional;
+    let incUmum = !!parsed.cpUmum;
+
+    function render() {
+      const summary = foundCount > 0 ? `${foundCount} bagian CP terdeteksi` : "Teks terbaca (0 bagian cocok otomatis)";
+      const body = `
+        ${renderImportMetaAndTabs(extracted, summary, activeTab)}
+        ${activeTab === "raw" ? `<div class="import-raw-box">${esc(extracted.rawText || "(Kosong)")}</div>` : `
+          ${foundCount === 0 ? `
+            <div class="callout" style="margin-bottom:10px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <div>Belum ada nama elemen/subelemen standar yang terdeteksi otomatis. Silakan cek tab <strong>Teks Asli Dokumen</strong> untuk melihat hasil pembacaan file.</div>
+            </div>
+          ` : `
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;">
+              ${parsed.regulasi ? `<label style="display:flex;gap:8px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:#FAF9F5;"><input type="checkbox" id="impCpReg" ${incReg ? "checked" : ""}><div><strong>Rujukan / Regulasi:</strong> ${esc(parsed.regulasi)}</div></label>` : ""}
+              ${parsed.rasional ? `<label style="display:flex;gap:8px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:#FAF9F5;"><input type="checkbox" id="impCpRas" ${incRas ? "checked" : ""}><div><strong>Rasional Fase D:</strong> ${esc(parsed.rasional.slice(0, 220))}${parsed.rasional.length > 220 ? "..." : ""}</div></label>` : ""}
+              ${parsed.cpUmum ? `<label style="display:flex;gap:8px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:#FAF9F5;"><input type="checkbox" id="impCpUmum" ${incUmum ? "checked" : ""}><div><strong>CP Umum Fase D:</strong> ${esc(parsed.cpUmum.slice(0, 260))}${parsed.cpUmum.length > 260 ? "..." : ""}</div></label>` : ""}
+            </div>
+            ${parsed.subelemenUpdates.length ? `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th class="center" style="width:40px;">Pilih</th><th style="width:170px;">Elemen / Subelemen</th><th>Rumusan CP Terbaca</th></tr></thead>
+                  <tbody>
+                    ${parsed.subelemenUpdates.map((u, i) => `
+                      <tr>
+                        <td class="center"><input type="checkbox" data-imp-sub="${i}" ${subChecked[i] ? "checked" : ""}></td>
+                        <td><div class="cell-title">${esc(u.subNama)}</div><div class="cell-sub">${esc(u.elemenNama)}</div></td>
+                        <td style="font-size:12.2px;">${esc(u.cp)}</td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            ` : ""}
+          `}
+        `}
+      `;
+      const footer = `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave" ${foundCount === 0 ? "disabled" : ""}>Terapkan ke CP</button>
+      `;
+      openModal("Pratinjau Upload CP (Word / PDF)", body, footer, true);
+
+      document.querySelectorAll("[data-imp-tab]").forEach(b => b.onclick = () => { activeTab = b.dataset.impTab; render(); });
+      const regEl = document.getElementById("impCpReg"); if (regEl) regEl.onchange = () => incReg = regEl.checked;
+      const rasEl = document.getElementById("impCpRas"); if (rasEl) rasEl.onchange = () => incRas = rasEl.checked;
+      const umEl = document.getElementById("impCpUmum"); if (umEl) umEl.onchange = () => incUmum = umEl.checked;
+      document.querySelectorAll("[data-imp-sub]").forEach(cb => cb.onchange = () => { subChecked[Number(cb.dataset.impSub)] = cb.checked; });
+      document.getElementById("modalCancel").onclick = closeModal;
+      document.getElementById("modalSave").onclick = () => {
+        let applied = 0;
+        if (incReg && parsed.regulasi) { state.cpUmum.regulasi = parsed.regulasi; applied++; }
+        if (incRas && parsed.rasional) { state.cpUmum.rasional = parsed.rasional; applied++; }
+        if (incUmum && parsed.cpUmum) { state.cpUmum.teks = parsed.cpUmum; applied++; }
+        parsed.subelemenUpdates.forEach((u, i) => {
+          if (!subChecked[i]) return;
+          const el = state.elemen.find(e => e.id === u.elemenId);
+          const sub = el && el.subelemen.find(s => s.id === u.subId);
+          if (sub) { sub.cp = u.cp; applied++; }
+        });
+        saveState(`${applied} bagian CP berhasil diperbarui dari ${extracted.fileName}.`);
+        closeModal();
+        renderCurrentPage();
+      };
+    }
+    render();
+  }
+
+  function openTpAtpImportPreview(extracted, parsed, target) {
+    let activeTab = "parsed";
+    let importMode = "append"; // 'append' | 'replace'
+    const items = parsed.items;
+    const label = target.toUpperCase();
+
+    function render() {
+      const selectedCount = items.filter(x => x.checked).length;
+      const summary = `${items.length} baris ${label} terdeteksi`;
+      const body = `
+        ${renderImportMetaAndTabs(extracted, summary, activeTab)}
+        ${activeTab === "raw" ? `<div class="import-raw-box">${esc(extracted.rawText || "(Kosong)")}</div>` : `
+          ${items.length === 0 ? `
+            <div class="callout" style="margin-bottom:10px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <div>Belum ditemukan baris tabel atau daftar ${label} yang terstruktur otomatis. Buka tab <strong>Teks Asli Dokumen</strong> untuk memeriksa teks yang terbaca dari file Anda.</div>
+            </div>
+          ` : `
+            <div class="import-mode-row">
+              <span style="color:var(--ink-muted);">Mode Impor (Kelas ${GRADE_ROMAN[ui.grade]}):</span>
+              <label><input type="radio" name="tpImpMode" value="append" ${importMode === "append" ? "checked" : ""}><span>Tambahkan ke daftar yang ada</span></label>
+              <label><input type="radio" name="tpImpMode" value="replace" ${importMode === "replace" ? "checked" : ""}><span>Ganti semua ${label} Kelas ${GRADE_ROMAN[ui.grade]}</span></label>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="center" style="width:40px;"><input type="checkbox" id="impSelectAll" ${selectedCount === items.length ? "checked" : ""}></th>
+                    <th class="center" style="width:62px;">Kode</th>
+                    <th class="center" style="width:52px;">Smt</th>
+                    <th style="width:155px;">Elemen</th>
+                    <th>Bab &amp; Rumusan ${label}</th>
+                    <th class="center" style="width:54px;">JP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${items.map((it, i) => {
+                    const el = getElemenById(it.elemenId);
+                    return `
+                      <tr>
+                        <td class="center"><input type="checkbox" data-imp-row="${i}" ${it.checked ? "checked" : ""}></td>
+                        <td class="center"><span class="badge-code">${esc(it.code)}</span></td>
+                        <td class="center">${it.semester}</td>
+                        <td><span class="badge ${el.badgeClass}" style="font-size:10.5px;">${esc(el.nama)}</span><div class="cell-sub">${esc(it.subelemen)}</div></td>
+                        <td style="font-size:12px;">
+                          <div class="cell-title">${esc(it.bab)}</div>
+                          <div>${esc(it.tp)}</div>
+                          ${it.ayat ? `<span class="verse-pill">📖 ${esc(it.ayat)}</span>` : ""}
+                        </td>
+                        <td class="center"><strong>${it.jp}</strong></td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          `}
+        `}
+      `;
+      const footer = `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave" ${selectedCount === 0 ? "disabled" : ""}>Impor ${selectedCount} ${label} Terpilih</button>
+      `;
+      openModal(`Pratinjau Upload ${label} (Word / PDF) — Kelas ${GRADE_ROMAN[ui.grade]}`, body, footer, true);
+
+      document.querySelectorAll("[data-imp-tab]").forEach(b => b.onclick = () => { activeTab = b.dataset.impTab; render(); });
+      document.querySelectorAll('input[name="tpImpMode"]').forEach(r => r.onchange = () => { importMode = r.value; });
+      const selAll = document.getElementById("impSelectAll");
+      if (selAll) selAll.onchange = () => { items.forEach(it => it.checked = selAll.checked); render(); };
+      document.querySelectorAll("[data-imp-row]").forEach(cb => cb.onchange = () => {
+        items[Number(cb.dataset.impRow)].checked = cb.checked;
+        render();
+      });
+      document.getElementById("modalCancel").onclick = closeModal;
+      document.getElementById("modalSave").onclick = () => {
+        const chosen = items.filter(x => x.checked);
+        if (!chosen.length) return;
+        if (importMode === "replace") {
+          // Remove existing TPs for active grade
+          const oldIds = new Set(state.tpList.filter(t => t.grade === ui.grade).map(t => t.id));
+          state.tpList = state.tpList.filter(t => t.grade !== ui.grade);
+          oldIds.forEach(id => delete state.kktp[id]);
+          [1, 2].forEach(s => { state.prosemSchedule[getProsemKey(ui.grade, s)] = {}; });
+        }
+        const existingMax = getGradeTps(ui.grade).length;
+        chosen.forEach((it, idx) => {
+          const newTp = {
+            id: `tp-${ui.grade}-imp-${Date.now()}-${idx}`,
+            grade: ui.grade,
+            semester: it.semester,
+            order: (it.semester === 1 ? 1 : 100) + existingMax + idx,
+            code: it.code,
+            bab: it.bab,
+            elemenId: it.elemenId,
+            subelemen: it.subelemen,
+            tp: it.tp,
+            lingkupMateri: it.lingkupMateri,
+            indikator: it.indikator,
+            ayat: it.ayat,
+            dimensiP5: it.dimensiP5,
+            asesmen: it.asesmen,
+            sumber: it.sumber,
+            jp: it.jp
+          };
+          state.tpList.push(newTp);
+          state.kktp[newTp.id] = window.SIPAK_DATA.buildDefaultKktpForTp(newTp);
+        });
+        // Auto-refresh Prosem when replacing
+        if (importMode === "replace") {
+          [1, 2].forEach(sem => {
+            const key = getProsemKey(ui.grade, sem);
+            const { weeks } = ensureProsemStructures(ui.grade, sem);
+            state.prosemSchedule[key] = window.SIPAK_DATA.autoDistributeProsem(
+              state.tpList, ui.grade, sem, weeks, Number(state.identity.alokasiMinggu) || 2
+            );
+          });
+        }
+        saveState(`${chosen.length} ${label} berhasil diimpor ke Kelas ${GRADE_ROMAN[ui.grade]}.`);
+        closeModal();
+        renderCurrentPage();
+      };
+    }
+    render();
+  }
+
+  function openKktpImportPreview(extracted, parsed) {
+    let activeTab = "parsed";
+    const matches = parsed.matches;
+    const modeLabel = parsed.mode === "rubrik" ? "Rubrik 4 Level" : parsed.mode === "deskripsi" ? "Deskripsi Kriteria" : "Interval Nilai";
+
+    function render() {
+      const selectedCount = matches.filter(m => m.checked).length;
+      const summary = `${matches.length} KKTP cocok (${modeLabel})`;
+      const body = `
+        ${renderImportMetaAndTabs(extracted, summary, activeTab)}
+        ${activeTab === "raw" ? `<div class="import-raw-box">${esc(extracted.rawText || "(Kosong)")}</div>` : `
+          ${matches.length === 0 ? `
+            <div class="callout" style="margin-bottom:10px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <div>Belum ditemukan tabel KKTP yang cocok dengan kode TP (${GRADE_ROMAN[ui.grade]}). Pastikan dokumen memuat kode TP (mis. <code>${ui.grade}.1</code>) dan kolom Rubrik / Deskripsi / Interval. Cek tab <strong>Teks Asli Dokumen</strong> untuk melihat isi yang terbaca.</div>
+            </div>
+          ` : `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="center" style="width:40px;"><input type="checkbox" id="impKktpAll" ${selectedCount === matches.length ? "checked" : ""}></th>
+                    <th class="center" style="width:65px;">Kode TP</th>
+                    <th style="width:185px;">Bab / TP</th>
+                    <th>Pratinjau Data (${esc(modeLabel)})</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${matches.map((m, i) => `
+                    <tr>
+                      <td class="center"><input type="checkbox" data-imp-kktp="${i}" ${m.checked ? "checked" : ""}></td>
+                      <td class="center"><span class="badge-code">${esc(m.tpCode)}</span></td>
+                      <td><div class="cell-title">${esc(m.tpBab)}</div></td>
+                      <td style="font-size:12px;">
+                        ${parsed.mode === "rubrik" ? `<strong>Baru:</strong> ${esc(m.data.baru.slice(0, 70))}...<br><strong>Cakap:</strong> ${esc(m.data.cakap.slice(0, 70))}...` : ""}
+                        ${parsed.mode === "deskripsi" ? m.data.map(d => `• ${esc(d.teks)} <em>(${d.memadai ? "Memadai" : "Belum"})</em>`).join("<br>") : ""}
+                        ${parsed.mode === "interval" ? `<strong>KKM:</strong> ${m.data.kkm} | <strong>66–85%:</strong> ${esc(m.data.b3.slice(0, 75))}...` : ""}
+                      </td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          `}
+        `}
+      `;
+      const footer = `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave" ${selectedCount === 0 ? "disabled" : ""}>Terapkan ke KKTP (${selectedCount} TP)</button>
+      `;
+      openModal(`Pratinjau Upload KKTP — ${modeLabel}`, body, footer, true);
+
+      document.querySelectorAll("[data-imp-tab]").forEach(b => b.onclick = () => { activeTab = b.dataset.impTab; render(); });
+      const selAll = document.getElementById("impKktpAll");
+      if (selAll) selAll.onchange = () => { matches.forEach(m => m.checked = selAll.checked); render(); };
+      document.querySelectorAll("[data-imp-kktp]").forEach(cb => cb.onchange = () => {
+        matches[Number(cb.dataset.impKktp)].checked = cb.checked;
+        render();
+      });
+      document.getElementById("modalCancel").onclick = closeModal;
+      document.getElementById("modalSave").onclick = () => {
+        const chosen = matches.filter(m => m.checked);
+        chosen.forEach(m => {
+          const tp = state.tpList.find(t => t.id === m.tpId);
+          if (!tp) return;
+          const k = ensureKktp(tp);
+          if (parsed.mode === "rubrik") {
+            k.rubrik = { ...k.rubrik, ...m.data };
+          } else if (parsed.mode === "deskripsi") {
+            k.deskripsi = m.data;
+          } else {
+            k.interval = { ...k.interval, ...m.data };
+          }
+        });
+        ui.kktpMode = parsed.mode;
+        saveState(`${chosen.length} KKTP (${modeLabel}) berhasil diperbarui dari ${extracted.fileName}.`);
+        closeModal();
+        renderCurrentPage();
+      };
+    }
+    render();
+  }
+
+  // ==================== EXPORTS ====================
+  function downloadBlob(content, filename, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function buildExportTableHtml() {
+    const id = state.identity;
+    const g = ui.grade;
+    const gr = GRADE_ROMAN[g];
+    let title = "";
+    let tableHtml = "";
+
+    if (ui.page === "modul" && ui.modulTpId) {
+      const tp = state.tpList.find(t => t.id === ui.modulTpId);
+      if (tp) {
+        const m = ensureModul(tp);
+        const k = ensureKktp(tp);
+        const el = getElemenById(tp.elemenId);
+        const dplChosen = (window.SIAP_MODUL ? window.SIAP_MODUL.DPL_LIST : [])
+          .filter(d => m.dpl.includes(d.id))
+          .map(d => `${d.kode}: ${d.full}`)
+          .join("; ");
+        title = `MODUL AJAR PEMBELAJARAN MENDALAM — ${tp.bab} (TP ${tp.code})`;
+        tableHtml = `
+          <table>
+            <tr><th colspan="2" style="text-align:left;">A. IDENTITAS MODUL</th></tr>
+            <tr><td style="width:28%;"><strong>Satuan Pendidikan / Guru</strong></td><td>${esc(id.sekolah)} — ${esc(id.namaGuru)}</td></tr>
+            <tr><td><strong>Mata Pelajaran / Elemen</strong></td><td>${esc(id.mapel)} — ${esc(el.nama)} (${esc(tp.subelemen)})</td></tr>
+            <tr><td><strong>Fase / Kelas / Semester</strong></td><td>Fase D / Kelas ${GRADE_ROMAN[tp.grade]} / Semester ${tp.semester}</td></tr>
+            <tr><td><strong>Alokasi Waktu / Ayat</strong></td><td>${tp.jp} JP (${m.pertemuan} Pertemuan, ${m.durasiMenit} menit) • ${esc(tp.ayat)}</td></tr>
+            <tr><th colspan="2" style="text-align:left;">B. TAHAP IDENTIFIKASI</th></tr>
+            <tr><td><strong>Identifikasi Murid</strong></td><td>${esc(m.identifikasiMurid)}</td></tr>
+            <tr><td><strong>Analisis Materi</strong></td><td>${esc(m.analisisMateri)}</td></tr>
+            <tr><td><strong>8 Dimensi Profil Lulusan</strong></td><td>${esc(dplChosen)}</td></tr>
+            <tr><th colspan="2" style="text-align:left;">C. DESAIN PEMBELAJARAN</th></tr>
+            <tr><td><strong>CP &amp; Lintas Disiplin</strong></td><td>${esc(m.cpTeks)}<br><em>Lintas Disiplin:</em> ${esc(m.lintasDisiplin)}</td></tr>
+            <tr><td><strong>Tujuan Pembelajaran</strong></td><td><strong>${esc(tp.code)}:</strong> ${esc(tp.tp)}<br><em>Indikator:</em> ${esc(tp.indikator)}</td></tr>
+            <tr><td><strong>Praktik Pedagogis</strong></td><td>${esc(m.praktikPedagogis)}</td></tr>
+            <tr><td><strong>Kemitraan Pembelajaran</strong></td><td>${esc(m.kemitraan)}</td></tr>
+            <tr><td><strong>Lingkungan Pembelajaran</strong></td><td>${esc(m.lingkunganBelajar)}</td></tr>
+            <tr><td><strong>Pemanfaatan Digital</strong></td><td>${esc(m.pemanfaatanDigital)}</td></tr>
+            <tr><th colspan="2" style="text-align:left;">D. PENGALAMAN BELAJAR (MEMAHAMI, MENGAPLIKASI, MEREFLEKSI)</th></tr>
+            <tr><td><strong>Pertanyaan Pemantik</strong></td><td>${esc(m.pertanyaanPemantik).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>Kegiatan Awal</strong></td><td>${esc(m.kegiatanAwal).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>1. Memahami</strong></td><td>${esc(m.langkahMemahami).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>2. Mengaplikasi</strong></td><td>${esc(m.langkahMengaplikasi).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>3. Merefleksi</strong></td><td>${esc(m.langkahMerefleksi).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>Kegiatan Penutup</strong></td><td>${esc(m.kegiatanPenutup).replace(/\n/g, "<br>")}</td></tr>
+            <tr><th colspan="2" style="text-align:left;">E. ASESMEN PEMBELAJARAN</th></tr>
+            <tr><td><strong>Awal (Diagnostik)</strong></td><td>${esc(m.asesmenAwal)}</td></tr>
+            <tr><td><strong>Proses (Formatif)</strong></td><td>${esc(m.asesmenProses)}</td></tr>
+            <tr><td><strong>Akhir (Sumatif)</strong></td><td>${esc(m.asesmenAkhir)}</td></tr>
+            <tr><td><strong>Pengayaan &amp; Remedial</strong></td><td>${esc(m.pengayaanRemedial).replace(/\n/g, "<br>")}</td></tr>
+            <tr><th colspan="2" style="text-align:left;">F. LAMPIRAN</th></tr>
+            <tr><td><strong>LKPD</strong></td><td>${esc(m.lkpdRingkas).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>Bahan Bacaan</strong></td><td>${esc(m.bahanBacaan).replace(/\n/g, "<br>")}</td></tr>
+            <tr><td><strong>Refleksi Guru</strong></td><td>${esc(m.refleksiGuru).replace(/\n/g, "<br>")}</td></tr>
+          </table>
+          <table>
+            <thead><tr><th>Baru Berkembang</th><th>Layak</th><th>Cakap (Tuntas)</th><th>Mahir</th></tr></thead>
+            <tbody><tr><td>${esc(k.rubrik.baru)}</td><td>${esc(k.rubrik.layak)}</td><td>${esc(k.rubrik.cakap)}</td><td>${esc(k.rubrik.mahir)}</td></tr></tbody>
+          </table>
+        `;
+        return { title, tableHtml };
+      }
+    }
+
+    if (ui.page === "cp") {
+      title = `CAPAIAN PEMBELAJARAN (CP) FASE D — ${id.mapel}`;
+      tableHtml = `
+        <p><strong>Rujukan:</strong> ${esc(state.cpUmum.regulasi)}</p>
+        <p><strong>Rasional:</strong> ${esc(state.cpUmum.rasional)}</p>
+        <p><strong>CP Umum Fase D:</strong> ${esc(state.cpUmum.teks)}</p>
+        <table>
+          <thead><tr><th>No</th><th>Elemen</th><th>Subelemen</th><th>Capaian Pembelajaran</th></tr></thead>
+          <tbody>
+            ${(() => {
+              let n = 1;
+              return state.elemen.flatMap(el =>
+                el.subelemen.map(s => `<tr><td style="text-align:center;">${n++}</td><td>${esc(el.nama)}</td><td>${esc(s.nama)}</td><td>${esc(s.cp)}</td></tr>`)
+              ).join("");
+            })()}
+          </tbody>
+        </table>
+      `;
+    } else if (ui.page === "tp") {
+      title = `TUJUAN PEMBELAJARAN (TP) — KELAS ${gr}`;
+      const list = getGradeTps(g);
+      tableHtml = `
+        <table>
+          <thead><tr><th>Kode</th><th>Smt</th><th>Elemen &amp; Subelemen</th><th>Bab &amp; Rumusan TP</th><th>Ayat Rujukan</th><th>Dimensi P5</th><th>JP</th></tr></thead>
+          <tbody>
+            ${list.map(tp => {
+              const el = getElemenById(tp.elemenId);
+              return `<tr><td style="text-align:center;">${esc(tp.code)}</td><td style="text-align:center;">${tp.semester}</td><td>${esc(el.nama)} / ${esc(tp.subelemen)}</td><td><strong>${esc(tp.bab)}</strong><br>${esc(tp.tp)}</td><td>${esc(tp.ayat)}</td><td>${esc(tp.dimensiP5)}</td><td style="text-align:center;">${tp.jp}</td></tr>`;
+            }).join("")}
+            <tr><td colspan="6" style="text-align:right;font-weight:bold;">TOTAL JP</td><td style="text-align:center;font-weight:bold;">${sumJp(list)}</td></tr>
+          </tbody>
+        </table>
+      `;
+    } else if (ui.page === "atp") {
+      title = `ALUR TUJUAN PEMBELAJARAN (ATP) — KELAS ${gr}`;
+      const list = getGradeTps(g);
+      let cum = 0;
+      tableHtml = `
+        <table>
+          <thead><tr><th>No</th><th>Kode</th><th>Smt</th><th>Elemen / Subelemen</th><th>Tujuan Pembelajaran &amp; Indikator</th><th>P5, Asesmen &amp; Sumber</th><th>JP</th><th>Kum</th></tr></thead>
+          <tbody>
+            ${list.map((tp, i) => {
+              cum += Number(tp.jp) || 0;
+              const el = getElemenById(tp.elemenId);
+              return `<tr><td style="text-align:center;">${i + 1}</td><td style="text-align:center;">${esc(tp.code)}</td><td style="text-align:center;">${tp.semester}</td><td>${esc(el.nama)}<br><em>${esc(tp.subelemen)}</em></td><td><strong>${esc(tp.bab)}</strong><br>${esc(tp.tp)}<br><em>Indikator:</em> ${esc(tp.indikator)}</td><td><strong>P5:</strong> ${esc(tp.dimensiP5)}<br><strong>Asesmen:</strong> ${esc(tp.asesmen)}<br><strong>Sumber:</strong> ${esc(tp.sumber)}</td><td style="text-align:center;">${tp.jp}</td><td style="text-align:center;">${cum}</td></tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
+    } else if (ui.page === "kktp") {
+      title = `KKTP (${ui.kktpMode.toUpperCase()}) — KELAS ${gr}`;
+      const list = getGradeTps(g);
+      if (ui.kktpMode === "rubrik") {
+        tableHtml = `<table><thead><tr><th>Kode</th><th>TP / Bab</th><th>Baru Berkembang</th><th>Layak</th><th>Cakap</th><th>Mahir</th></tr></thead><tbody>${list.map(tp => { const k = ensureKktp(tp); return `<tr><td>${esc(tp.code)}</td><td>${esc(tp.bab)}</td><td>${esc(k.rubrik.baru)}</td><td>${esc(k.rubrik.layak)}</td><td>${esc(k.rubrik.cakap)}</td><td>${esc(k.rubrik.mahir)}</td></tr>`; }).join("")}</tbody></table>`;
+      } else if (ui.kktpMode === "deskripsi") {
+        tableHtml = `<table><thead><tr><th>Kode</th><th>TP / Bab</th><th>Deskripsi Kriteria</th><th>Status</th></tr></thead><tbody>${list.flatMap(tp => { const k = ensureKktp(tp); return k.deskripsi.map(d => `<tr><td>${esc(tp.code)}</td><td>${esc(tp.bab)}</td><td>${esc(d.teks)}</td><td style="text-align:center;">${d.memadai ? "Memadai" : "Belum"}</td></tr>`); }).join("")}</tbody></table>`;
+      } else {
+        tableHtml = `<table><thead><tr><th>Kode</th><th>TP / Bab</th><th>KKM</th><th>0-40%</th><th>41-65%</th><th>66-85%</th><th>86-100%</th></tr></thead><tbody>${list.map(tp => { const k = ensureKktp(tp); return `<tr><td>${esc(tp.code)}</td><td>${esc(tp.bab)}</td><td style="text-align:center;">${k.interval.kkm}</td><td>${esc(k.interval.b1)}</td><td>${esc(k.interval.b2)}</td><td>${esc(k.interval.b3)}</td><td>${esc(k.interval.b4)}</td></tr>`; }).join("")}</tbody></table>`;
+      }
+    } else if (ui.page === "prosem") {
+      const sem = ui.semester;
+      const months = window.SIPAK_DATA.PROSEM_MONTHS[sem];
+      const { weeks, schedule } = ensureProsemStructures(g, sem);
+      const list = getGradeTps(g, sem);
+      title = `PROGRAM SEMESTER ${sem} (${sem === 1 ? "GANJIL" : "GENAP"}) — KELAS ${gr}`;
+      tableHtml = `
+        <table>
+          <thead>
+            <tr><th rowspan="2">Kode</th><th rowspan="2">Materi / TP</th><th rowspan="2">JP</th>${months.map(m => `<th colspan="${m.weeks}">${m.nama}</th>`).join("")}</tr>
+            <tr>${months.map(m => Array.from({ length: m.weeks }, (_, i) => `<th>${i + 1}</th>`).join("")).join("")}</tr>
+          </thead>
+          <tbody>
+            ${list.map(tp => {
+              const row = schedule[tp.id] || {};
+              return `<tr><td style="text-align:center;">${esc(tp.code)}</td><td>${esc(tp.bab)}</td><td style="text-align:center;">${tp.jp}</td>${months.map(m => Array.from({ length: m.weeks }, (_, i) => {
+                const wkKey = `${m.key}-${i + 1}`;
+                const st = weeks[wkKey] || "efektif";
+                if (st !== "efektif") return `<td style="text-align:center;background:#F3E8EA;">${WEEK_STATUS_LABELS[st].short}</td>`;
+                const v = Number(row[wkKey]) || 0;
+                return `<td style="text-align:center;${v ? 'background:#1B365D;color:#FFFFFF;font-weight:bold;' : ''}">${v || ""}</td>`;
+              }).join("")).join("")}</tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
+    } else {
+      // Default: Prota (also used from Dashboard / Identitas)
+      const s1 = getGradeTps(g, 1);
+      const s2 = getGradeTps(g, 2);
+      title = `PROGRAM TAHUNAN (PROTA) — KELAS ${gr}`;
+      tableHtml = `
+        <table>
+          <thead><tr><th>No</th><th>Smt</th><th>Kode</th><th>Elemen / Subelemen</th><th>Bab &amp; Tujuan Pembelajaran</th><th>Alokasi (JP)</th></tr></thead>
+          <tbody>
+            ${s1.map((tp, i) => `<tr><td style="text-align:center;">${i + 1}</td><td style="text-align:center;">1</td><td style="text-align:center;">${esc(tp.code)}</td><td>${esc(getElemenById(tp.elemenId).nama)}</td><td><strong>${esc(tp.bab)}</strong><br>${esc(tp.tp)}</td><td style="text-align:center;">${tp.jp}</td></tr>`).join("")}
+            <tr style="background:#FBF4E4;font-weight:bold;"><td colspan="5" style="text-align:right;">Subtotal Semester 1</td><td style="text-align:center;">${sumJp(s1)}</td></tr>
+            ${s2.map((tp, i) => `<tr><td style="text-align:center;">${s1.length + i + 1}</td><td style="text-align:center;">2</td><td style="text-align:center;">${esc(tp.code)}</td><td>${esc(getElemenById(tp.elemenId).nama)}</td><td><strong>${esc(tp.bab)}</strong><br>${esc(tp.tp)}</td><td style="text-align:center;">${tp.jp}</td></tr>`).join("")}
+            <tr style="background:#FBF4E4;font-weight:bold;"><td colspan="5" style="text-align:right;">Subtotal Semester 2</td><td style="text-align:center;">${sumJp(s2)}</td></tr>
+            <tr style="background:#EBF0F7;font-weight:bold;"><td colspan="5" style="text-align:right;">TOTAL PROGRAM TAHUNAN</td><td style="text-align:center;">${sumJp(s1) + sumJp(s2)}</td></tr>
+          </tbody>
+        </table>
+      `;
+    }
+
+    return { title, tableHtml };
+  }
+
+  function exportWord() {
+    const id = state.identity;
+    const { title, tableHtml } = buildExportTableHtml();
+    const html = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+      <head><meta charset="utf-8"><title>${esc(title)}</title>
+      <style>
+        @page WordSection1 { size: 29.7cm 21cm; margin: 1.5cm; mso-page-orientation: landscape; }
+        div.WordSection1 { page: WordSection1; }
+        body { font-family: 'Calibri', 'Arial', sans-serif; font-size: 9.5pt; color: #111; }
+        .kop { text-align: center; border-bottom: 3px double #000; padding-bottom: 8px; margin-bottom: 14px; }
+        .kop h2 { margin: 2px 0; font-size: 14pt; }
+        .kop p { margin: 1px 0; font-size: 9.5pt; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { border: 1px solid #333; padding: 5px 6px; vertical-align: top; font-size: 8.5pt; }
+        th { background: #1B365D; color: #FFFFFF; font-weight: bold; }
+        .ttd { width: 100%; border: none; margin-top: 28px; }
+        .ttd td { border: none; text-align: center; width: 50%; }
+      </style></head>
+      <body><div class="WordSection1">
+        <div class="kop">
+          ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? `<table style="border:none;margin:0;"><tr><td style="border:none;width:72px;vertical-align:middle;text-align:left;"><img src="${esc(id.logoSekolah)}" width="58" height="58" style="object-fit:contain;"></td><td style="border:none;text-align:center;vertical-align:middle;">` : ""}
+          <p><strong>${esc(id.instansi)}</strong></p>
+          <p><strong>${esc(id.dinas)}</strong></p>
+          <h2>${esc(id.sekolah)}</h2>
+          <p>${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</p>
+          ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? `</td></tr></table>` : ""}
+        </div>
+        <h3 style="text-align:center;margin:8px 0 4px;">${esc(title)}</h3>
+        <p style="text-align:center;margin:0 0 10px;">${esc(id.mapel)} • Kelas ${GRADE_ROMAN[ui.grade]} (Fase D) • TA ${esc(id.tahunAjaran)}</p>
+        ${tableHtml}
+        <table class="ttd"><tr>
+          <td>Mengetahui,<br>Kepala Sekolah<br><br><br><br><u><strong>${esc(id.kepalaSekolah)}</strong></u><br>NIP. ${esc(id.nipKepsek || "-")}</td>
+          <td>${esc(id.kota)}, ${esc(id.tanggalTtd)}<br>Guru Mata Pelajaran<br><br><br><br><u><strong>${esc(id.namaGuru)}</strong></u><br>NIP. ${esc(id.nipGuru || "-")}</td>
+        </tr></table>
+      </div></body></html>
+    `;
+    const fileSlug = `${ui.page}-pak-kelas-${ui.grade}`.replace(/[^a-z0-9-]/gi, "");
+    downloadBlob("\ufeff" + html, `${fileSlug}.doc`, "application/msword");
+    showToast("Dokumen Word (.doc) berhasil diunduh.");
+  }
+
+  function exportExcel() {
+    const id = state.identity;
+    const { title, tableHtml } = buildExportTableHtml();
+    const html = `
+      <html xmlns:x="urn:schemas-microsoft-com:office:excel">
+      <head><meta charset="utf-8"><style>
+        table { border-collapse: collapse; font-family: Arial, sans-serif; font-size: 10pt; }
+        th, td { border: 1px solid #333; padding: 5px; vertical-align: top; }
+        th { background: #1B365D; color: #FFFFFF; font-weight: bold; }
+      </style></head>
+      <body>
+        <h3>${esc(id.sekolah)} — ${esc(title)}</h3>
+        <p>${esc(id.mapel)} | Kelas ${GRADE_ROMAN[ui.grade]} | Tahun Ajaran ${esc(id.tahunAjaran)} | Guru: ${esc(id.namaGuru)}</p>
+        ${tableHtml}
+      </body></html>
+    `;
+    const fileSlug = `${ui.page}-pak-kelas-${ui.grade}`.replace(/[^a-z0-9-]/gi, "");
+    downloadBlob("\ufeff" + html, `${fileSlug}.xls`, "application/vnd.ms-excel");
+    showToast("Dokumen Excel (.xls) berhasil diunduh.");
+  }
+
+  function exportJsonBackup() {
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadBlob(JSON.stringify(state, null, 2), `backup-siap-pak-smp-${stamp}.json`, "application/json");
+    showToast("Backup JSON berhasil diunduh.");
+  }
+
+  // ==================== EVENT BINDING ====================
+  function bindPageEvents() {
+    // Upload Word/PDF trigger buttons (CP, TP, ATP, KKTP)
+    document.querySelectorAll("[data-upload-doc]").forEach(btn => {
+      btn.onclick = () => {
+        pendingUploadTarget = btn.dataset.uploadDoc;
+        const inp = document.getElementById("docUploadInput");
+        if (inp) {
+          inp.value = "";
+          inp.click();
+        }
+      };
+    });
+
+    // Quick navigation links
+    document.querySelectorAll("[data-goto]").forEach(btn => {
+      btn.onclick = () => {
+        if (btn.dataset.switchGrade) {
+          ui.grade = Number(btn.dataset.switchGrade);
+          syncGradeButtons();
+        }
+        navigate(btn.dataset.goto);
+      };
+    });
+
+    // CP events
+    const cpSearch = document.getElementById("cpSearchInput");
+    if (cpSearch) {
+      cpSearch.oninput = (e) => {
+        ui.cpSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderCurrentPage();
+        const el = document.getElementById("cpSearchInput");
+        if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+      };
+    }
+    const cpElSel = document.getElementById("cpElemenSelect");
+    if (cpElSel) cpElSel.onchange = (e) => { ui.cpElemenFilter = e.target.value; renderCurrentPage(); };
+    const btnEditCp = document.getElementById("btnEditCpUmum");
+    if (btnEditCp) btnEditCp.onclick = openCpUmumModal;
+    document.querySelectorAll("[data-edit-sub]").forEach(btn => {
+      btn.onclick = () => {
+        const [elId, subId] = btn.dataset.editSub.split("|");
+        openSubCpModal(elId, subId);
+      };
+    });
+
+    // TP events
+    const tpSearch = document.getElementById("tpSearchInput");
+    if (tpSearch) {
+      tpSearch.oninput = (e) => {
+        ui.tpSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderCurrentPage();
+        const el = document.getElementById("tpSearchInput");
+        if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+      };
+    }
+    const tpSem = document.getElementById("tpSemFilter");
+    if (tpSem) tpSem.onchange = (e) => { ui.tpSemesterFilter = e.target.value; renderCurrentPage(); };
+    const tpEl = document.getElementById("tpElFilter");
+    if (tpEl) tpEl.onchange = (e) => { ui.tpElemenFilter = e.target.value; renderCurrentPage(); };
+    const btnAddTp = document.getElementById("btnAddTp") || document.getElementById("btnAddTpFromAtp");
+    if (btnAddTp) btnAddTp.onclick = () => openTpModal(null);
+
+    document.querySelectorAll("[data-edit-tp]").forEach(btn => {
+      btn.onclick = () => {
+        const tp = state.tpList.find(t => t.id === btn.dataset.editTp);
+        if (tp) openTpModal(tp);
+      };
+    });
+
+    document.querySelectorAll("[data-del-tp]").forEach(btn => {
+      btn.onclick = () => {
+        const tp = state.tpList.find(t => t.id === btn.dataset.delTp);
+        if (!tp) return;
+        if (!confirm(`Hapus Tujuan Pembelajaran "${tp.code} — ${tp.bab}"?`)) return;
+        state.tpList = state.tpList.filter(t => t.id !== tp.id);
+        delete state.kktp[tp.id];
+        if (state.modulAjar) delete state.modulAjar[tp.id];
+        const pKey = getProsemKey(tp.grade, tp.semester);
+        if (state.prosemSchedule[pKey]) delete state.prosemSchedule[pKey][tp.id];
+        saveState(`TP ${tp.code} dihapus.`);
+        renderCurrentPage();
+      };
+    });
+
+    // ATP reorder events
+    document.querySelectorAll("[data-move-tp]").forEach(btn => {
+      btn.onclick = () => {
+        const [id, dirStr] = btn.dataset.moveTp.split("|");
+        const dir = Number(dirStr);
+        const tp = state.tpList.find(t => t.id === id);
+        if (!tp) return;
+        const semList = getGradeTps(tp.grade, tp.semester);
+        const idx = semList.findIndex(x => x.id === id);
+        const swapIdx = idx + dir;
+        if (swapIdx < 0 || swapIdx >= semList.length) return;
+        // Reassign clean orders
+        const temp = semList[idx];
+        semList[idx] = semList[swapIdx];
+        semList[swapIdx] = temp;
+        const base = tp.semester === 1 ? 1 : 100;
+        semList.forEach((item, i) => { item.order = base + i; });
+        saveState(`Urutan ATP ${tp.code} diperbarui.`);
+        renderCurrentPage();
+      };
+    });
+
+    // KKTP events
+    document.querySelectorAll("[data-kktp-mode]").forEach(btn => {
+      btn.onclick = () => { ui.kktpMode = btn.dataset.kktpMode; renderCurrentPage(); };
+    });
+    const kktpSem = document.getElementById("kktpSemFilter");
+    if (kktpSem) kktpSem.onchange = (e) => { ui.kktpSemesterFilter = e.target.value; renderCurrentPage(); };
+    document.querySelectorAll("[data-edit-kktp]").forEach(btn => {
+      btn.onclick = () => openKktpModal(btn.dataset.editKktp);
+    });
+    document.querySelectorAll("[data-toggle-desk]").forEach(btn => {
+      btn.onclick = () => {
+        const [tpId, idxStr] = btn.dataset.toggleDesk.split("|");
+        const k = state.kktp[tpId];
+        if (!k) return;
+        const i = Number(idxStr);
+        k.deskripsi[i].memadai = !k.deskripsi[i].memadai;
+        saveState("Status kriteria KKTP diperbarui.");
+        renderCurrentPage();
+      };
+    });
+
+    // Prota inline JP edit
+    document.querySelectorAll("[data-prota-jp]").forEach(inp => {
+      inp.onchange = () => {
+        const tp = state.tpList.find(t => t.id === inp.dataset.protaJp);
+        if (!tp) return;
+        tp.jp = Math.max(1, Math.min(24, Number(inp.value) || 2));
+        saveState(`Alokasi ${tp.code} diubah menjadi ${tp.jp} JP.`);
+        renderCurrentPage();
+      };
+    });
+
+    // Prosem events
+    document.querySelectorAll("[data-sem]").forEach(btn => {
+      btn.onclick = () => { ui.semester = Number(btn.dataset.sem); renderCurrentPage(); };
+    });
+    const btnToggleCal = document.getElementById("btnToggleCalendar");
+    if (btnToggleCal) btnToggleCal.onclick = () => { ui.prosemShowCalendar = !ui.prosemShowCalendar; renderCurrentPage(); };
+
+    document.querySelectorAll("[data-toggle-week]").forEach(btn => {
+      btn.onclick = () => {
+        const wkKey = btn.dataset.toggleWeek;
+        const { weeks, schedule } = ensureProsemStructures(ui.grade, ui.semester);
+        const cur = weeks[wkKey] || "efektif";
+        const next = WEEK_STATUS_ORDER[(WEEK_STATUS_ORDER.indexOf(cur) + 1) % WEEK_STATUS_ORDER.length];
+        weeks[wkKey] = next;
+        if (next !== "efektif") {
+          Object.keys(schedule).forEach(tpId => { delete schedule[tpId][wkKey]; });
+        }
+        saveState(`Status pekan diubah menjadi ${WEEK_STATUS_LABELS[next].label}.`);
+        renderCurrentPage();
+      };
+    });
+
+    document.querySelectorAll("[data-cell-tp]").forEach(cell => {
+      cell.onclick = () => {
+        const tpId = cell.dataset.cellTp;
+        const wkKey = cell.dataset.cellWk;
+        const { schedule } = ensureProsemStructures(ui.grade, ui.semester);
+        if (!schedule[tpId]) schedule[tpId] = {};
+        const jpPerWeek = Number(state.identity.alokasiMinggu) || 2;
+        const cur = Number(schedule[tpId][wkKey]) || 0;
+        const next = cur === 0 ? jpPerWeek : cur === jpPerWeek ? 1 : 0;
+        if (next === 0) delete schedule[tpId][wkKey];
+        else schedule[tpId][wkKey] = next;
+        saveState();
+        renderCurrentPage();
+      };
+    });
+
+    const btnAuto = document.getElementById("btnAutoProsem");
+    if (btnAuto) {
+      btnAuto.onclick = () => {
+        const key = getProsemKey(ui.grade, ui.semester);
+        const { weeks } = ensureProsemStructures(ui.grade, ui.semester);
+        const jpPerWeek = Number(state.identity.alokasiMinggu) || 2;
+        state.prosemSchedule[key] = window.SIPAK_DATA.autoDistributeProsem(
+          state.tpList, ui.grade, ui.semester, weeks, jpPerWeek
+        );
+        saveState(`Prosem Kelas ${GRADE_ROMAN[ui.grade]} Smt ${ui.semester} didistribusikan otomatis.`);
+        renderCurrentPage();
+      };
+    }
+
+    const btnClear = document.getElementById("btnClearProsem");
+    if (btnClear) {
+      btnClear.onclick = () => {
+        if (!confirm(`Kosongkan seluruh jadwal Prosem Kelas ${GRADE_ROMAN[ui.grade]} Semester ${ui.semester}?`)) return;
+        state.prosemSchedule[getProsemKey(ui.grade, ui.semester)] = {};
+        saveState("Jadwal Prosem dikosongkan.");
+        renderCurrentPage();
+      };
+    }
+
+    // Identitas form
+    const idForm = document.getElementById("identityForm");
+    if (idForm) {
+      idForm.onsubmit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(idForm);
+        state.identity = {
+          ...state.identity,
+          instansi: fd.get("instansi").trim(),
+          dinas: fd.get("dinas").trim(),
+          sekolah: fd.get("sekolah").trim(),
+          npsn: fd.get("npsn").trim(),
+          alamat: fd.get("alamat").trim(),
+          mapel: fd.get("mapel").trim(),
+          tahunAjaran: fd.get("tahunAjaran").trim(),
+          alokasiMinggu: Math.max(1, Number(fd.get("alokasiMinggu")) || 2),
+          p5Minggu: Math.max(0, Number(fd.get("p5Minggu")) || 0),
+          kepalaSekolah: fd.get("kepalaSekolah").trim(),
+          nipKepsek: fd.get("nipKepsek").trim(),
+          namaGuru: fd.get("namaGuru").trim(),
+          nipGuru: fd.get("nipGuru").trim(),
+          kota: fd.get("kota").trim(),
+          tanggalTtd: fd.get("tanggalTtd").trim()
+        };
+        saveState("Identitas sekolah & kop surat berhasil disimpan.");
+        renderCurrentPage();
+      };
+    }
+
+    // Logo Aplikasi / Sekolah & Foto Pengguna (accessible to both User & Master Admin)
+    const btnUpLogo = document.getElementById("btnUploadSchoolLogo");
+    if (btnUpLogo) {
+      btnUpLogo.onclick = () => {
+        const inp = document.getElementById("schoolLogoInput");
+        if (inp) { inp.value = ""; inp.click(); }
+      };
+    }
+    const btnResetLogo = document.getElementById("btnResetSchoolLogo");
+    if (btnResetLogo) {
+      btnResetLogo.onclick = () => {
+        if (!confirm("Kembalikan logo aplikasi ke logo bawaan SIAP-PAK-SMP?")) return;
+        state.identity.logoSekolah = "";
+        saveState("Logo aplikasi dikembalikan ke bawaan.");
+        renderCurrentPage();
+      };
+    }
+    const btnSaveLogoUrl = document.getElementById("btnSaveLogoUrl");
+    if (btnSaveLogoUrl) {
+      btnSaveLogoUrl.onclick = () => {
+        const val = (document.getElementById("logoUrlInput").value || "").trim();
+        if (!val) {
+          alert("Masukkan URL gambar logo sekolah terlebih dahulu.");
+          return;
+        }
+        if (!/^https?:\/\//i.test(val)) {
+          alert("URL logo harus diawali http:// atau https://");
+          return;
+        }
+        state.identity.logoSekolah = val;
+        saveState("Logo sekolah dari URL berhasil diterapkan.");
+        renderCurrentPage();
+      };
+    }
+
+    const btnUpPhoto = document.getElementById("btnUploadUserPhoto");
+    if (btnUpPhoto) {
+      btnUpPhoto.onclick = () => {
+        const inp = document.getElementById("userPhotoInput");
+        if (inp) { inp.value = ""; inp.click(); }
+      };
+    }
+    const btnRemPhoto = document.getElementById("btnRemoveUserPhoto");
+    if (btnRemPhoto) {
+      btnRemPhoto.onclick = () => {
+        if (!currentSession) return;
+        window.SIAP_AUTH.updateUser(currentSession.userId, { foto: "" });
+        currentSession = window.SIAP_AUTH.getSession();
+        showToast("Foto pengguna dihapus.");
+        renderCurrentPage();
+      };
+    }
+
+    const btnBkp2 = document.getElementById("btnBackupJson2");
+    if (btnBkp2) btnBkp2.onclick = exportJsonBackup;
+
+    const btnRestore = document.getElementById("btnRestoreJson");
+    if (btnRestore) btnRestore.onclick = () => document.getElementById("jsonImportInput").click();
+
+    const btnReset = document.getElementById("btnResetDefault");
+    if (btnReset) {
+      btnReset.onclick = () => {
+        if (!isAdmin()) {
+          alert("Hanya Master Admin yang dapat mereset seluruh data.");
+          return;
+        }
+        if (!confirm("Yakin ingin mereset SELURUH data ke bawaan Kurikulum Merdeka? Pastikan Anda sudah mengunduh backup JSON bila diperlukan.")) return;
+        state = window.SIPAK_DATA.buildDefaultState();
+        saveState("Data berhasil direset ke bawaan awal.");
+        renderCurrentPage();
+      };
+    }
+
+    // Master Admin: User Management events
+    const btnAddUser = document.getElementById("btnAddUser");
+    if (btnAddUser) btnAddUser.onclick = () => openUserModal(null);
+
+    const btnResetUsersDemo = document.getElementById("btnResetUsersDemo");
+    if (btnResetUsersDemo) {
+      btnResetUsersDemo.onclick = () => {
+        if (!confirm("Kembalikan daftar pengguna ke akun demo bawaan (admin/admin123 & guru/guru123)?")) return;
+        window.SIAP_AUTH.resetUsersToDefault();
+        currentSession = window.SIAP_AUTH.getSession();
+        if (!currentSession) {
+          showLoginScreen();
+          return;
+        }
+        showToast("Daftar pengguna dikembalikan ke akun demo.");
+        renderCurrentPage();
+      };
+    }
+
+    document.querySelectorAll("[data-edit-user]").forEach(btn => {
+      btn.onclick = () => {
+        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.editUser);
+        if (u) openUserModal(u);
+      };
+    });
+
+    document.querySelectorAll("[data-toggle-user]").forEach(btn => {
+      btn.onclick = () => {
+        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.toggleUser);
+        if (!u) return;
+        if (currentSession && currentSession.userId === u.id && u.aktif) {
+          alert("Tidak dapat menonaktifkan akun yang sedang Anda gunakan.");
+          return;
+        }
+        window.SIAP_AUTH.updateUser(u.id, { aktif: !u.aktif });
+        showToast(`Status akun "${u.username}" diubah.`);
+        renderCurrentPage();
+      };
+    });
+
+    document.querySelectorAll("[data-del-user]").forEach(btn => {
+      btn.onclick = () => {
+        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.delUser);
+        if (!u) return;
+        if (!confirm(`Hapus akun "${u.username}" (${u.nama})?`)) return;
+        const res = window.SIAP_AUTH.deleteUser(u.id);
+        if (!res.ok) {
+          alert(res.message);
+          return;
+        }
+        showToast(`Akun "${u.username}" berhasil dihapus.`);
+        renderCurrentPage();
+      };
+    });
+
+    // Modul Ajar (Pembelajaran Mendalam) events
+    const modulSearch = document.getElementById("modulSearchInput");
+    if (modulSearch) {
+      modulSearch.oninput = (e) => {
+        ui.modulSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderCurrentPage();
+        const el = document.getElementById("modulSearchInput");
+        if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+      };
+    }
+    const modulSem = document.getElementById("modulSemFilter");
+    if (modulSem) modulSem.onchange = (e) => { ui.modulSemesterFilter = e.target.value; renderCurrentPage(); };
+
+    document.querySelectorAll("[data-open-modul]").forEach(btn => {
+      btn.onclick = () => {
+        const [tpId, tab] = btn.dataset.openModul.split("|");
+        ui.modulTpId = tpId;
+        ui.modulTab = tab || "preview";
+        renderCurrentPage();
+      };
+    });
+
+    const btnBackModul = document.getElementById("btnBackModulList");
+    if (btnBackModul) btnBackModul.onclick = () => { ui.modulTpId = null; renderCurrentPage(); };
+
+    document.querySelectorAll("[data-modul-tab]").forEach(btn => {
+      btn.onclick = () => { ui.modulTab = btn.dataset.modulTab; renderCurrentPage(); };
+    });
+
+    const btnPrintModul = document.getElementById("btnPrintModul");
+    if (btnPrintModul) btnPrintModul.onclick = () => window.print();
+
+    const btnWordModul = document.getElementById("btnWordModul");
+    if (btnWordModul) btnWordModul.onclick = () => exportWord();
+
+    const btnRegenModul = document.getElementById("btnRegenModul");
+    if (btnRegenModul) {
+      btnRegenModul.onclick = () => {
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        if (!confirm(`Buat ulang Modul Ajar "${tp.code} — ${tp.bab}" dari data CP/TP terbaru? Perubahan manual pada modul ini akan ditimpa.`)) return;
+        if (!state.modulAjar) state.modulAjar = {};
+        state.modulAjar[tp.id] = window.SIAP_MODUL.buildDefaultModulForTp(tp, state);
+        saveState(`Modul Ajar ${tp.code} berhasil dibuat ulang.`);
+        renderCurrentPage();
+      };
+    }
+
+    const modulForm = document.getElementById("modulEditorForm");
+    if (modulForm) {
+      modulForm.onsubmit = (e) => {
+        e.preventDefault();
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        const fd = new FormData(modulForm);
+        const cur = ensureModul(tp);
+        const dplChecked = fd.getAll("dpl");
+        const prinsipChecked = fd.getAll("prinsip");
+        const pertemuan = Math.max(1, Math.min(12, Number(fd.get("pertemuan")) || cur.pertemuan));
+        state.modulAjar[tp.id] = {
+          ...cur,
+          customized: true,
+          updatedAt: new Date().toISOString().slice(0, 10),
+          topikKontekstual: String(fd.get("topikKontekstual") || "").trim(),
+          pertemuan,
+          identifikasiMurid: String(fd.get("identifikasiMurid") || "").trim(),
+          analisisMateri: String(fd.get("analisisMateri") || "").trim(),
+          dpl: dplChecked.length ? dplChecked : ["dpl1"],
+          cpTeks: String(fd.get("cpTeks") || "").trim(),
+          lintasDisiplin: String(fd.get("lintasDisiplin") || "").trim(),
+          praktikPedagogis: String(fd.get("praktikPedagogis") || "").trim(),
+          kemitraan: String(fd.get("kemitraan") || "").trim(),
+          lingkunganBelajar: String(fd.get("lingkunganBelajar") || "").trim(),
+          pemanfaatanDigital: String(fd.get("pemanfaatanDigital") || "").trim(),
+          prinsipAktif: prinsipChecked.length ? prinsipChecked : ["berkesadaran", "bermakna", "menggembirakan"],
+          pertanyaanPemantik: String(fd.get("pertanyaanPemantik") || "").trim(),
+          kegiatanAwal: String(fd.get("kegiatanAwal") || "").trim(),
+          langkahMemahami: String(fd.get("langkahMemahami") || "").trim(),
+          langkahMengaplikasi: String(fd.get("langkahMengaplikasi") || "").trim(),
+          langkahMerefleksi: String(fd.get("langkahMerefleksi") || "").trim(),
+          kegiatanPenutup: String(fd.get("kegiatanPenutup") || "").trim(),
+          asesmenAwal: String(fd.get("asesmenAwal") || "").trim(),
+          asesmenProses: String(fd.get("asesmenProses") || "").trim(),
+          asesmenAkhir: String(fd.get("asesmenAkhir") || "").trim(),
+          pengayaanRemedial: String(fd.get("pengayaanRemedial") || "").trim(),
+          lkpdRingkas: String(fd.get("lkpdRingkas") || "").trim(),
+          bahanBacaan: String(fd.get("bahanBacaan") || "").trim(),
+          refleksiGuru: String(fd.get("refleksiGuru") || "").trim()
+        };
+        ui.modulTab = "preview";
+        saveState(`Modul Ajar ${tp.code} berhasil disimpan.`);
+        renderCurrentPage();
+      };
+    }
+  }
+
+  function syncGradeButtons() {
+    document.querySelectorAll("#gradeSwitcher button").forEach(b => {
+      b.classList.toggle("active", Number(b.dataset.grade) === ui.grade);
+    });
+  }
+
+  // ==================== GLOBAL INIT ====================
+  function init() {
+    // Sidebar nav
+    document.querySelectorAll("#sidebarNav .nav-item").forEach(btn => {
+      btn.addEventListener("click", () => navigate(btn.dataset.page));
+    });
+
+    // Grade switcher
+    document.querySelectorAll("#gradeSwitcher button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        ui.grade = Number(btn.dataset.grade);
+        ui.modulTpId = null;
+        syncGradeButtons();
+        renderCurrentPage();
+      });
+    });
+
+    // Mobile drawer
+    const sidebar = document.getElementById("sidebar");
+    const overlay = document.getElementById("sidebarOverlay");
+    document.getElementById("menuToggle").addEventListener("click", () => {
+      sidebar.classList.toggle("open");
+      overlay.classList.toggle("open");
+    });
+    overlay.addEventListener("click", () => {
+      sidebar.classList.remove("open");
+      overlay.classList.remove("open");
+    });
+
+    // Export dropdown
+    const expBtn = document.getElementById("exportToggleBtn");
+    const expMenu = document.getElementById("exportMenu");
+    expBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      expMenu.classList.toggle("open");
+    });
+    document.addEventListener("click", () => expMenu.classList.remove("open"));
+
+    document.getElementById("btnPrintPdf").addEventListener("click", () => {
+      expMenu.classList.remove("open");
+      window.print();
+    });
+    document.getElementById("btnExportWord").addEventListener("click", () => {
+      expMenu.classList.remove("open");
+      exportWord();
+    });
+    document.getElementById("btnExportExcel").addEventListener("click", () => {
+      expMenu.classList.remove("open");
+      exportExcel();
+    });
+    document.getElementById("btnExportJson").addEventListener("click", () => {
+      expMenu.classList.remove("open");
+      exportJsonBackup();
+    });
+
+    // School Logo file upload handler (both User & Master Admin)
+    const logoInput = document.getElementById("schoolLogoInput");
+    if (logoInput) {
+      logoInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        e.target.value = "";
+        resizeImageFile(
+          file,
+          256,
+          false,
+          (dataUrl) => {
+            state.identity.logoSekolah = dataUrl;
+            saveState("Logo aplikasi & sekolah berhasil diperbarui.");
+            renderCurrentPage();
+          },
+          (errMsg) => alert(errMsg)
+        );
+      });
+    }
+
+    // User Profile Photo file upload handler (per logged-in account)
+    const photoInput = document.getElementById("userPhotoInput");
+    if (photoInput) {
+      photoInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file || !currentSession) return;
+        e.target.value = "";
+        resizeImageFile(
+          file,
+          256,
+          true,
+          (dataUrl) => {
+            const res = window.SIAP_AUTH.updateUser(currentSession.userId, { foto: dataUrl });
+            if (!res.ok) {
+              alert(res.message);
+              return;
+            }
+            currentSession = window.SIAP_AUTH.getSession();
+            showToast("Foto pengguna berhasil diperbarui.");
+            renderCurrentPage();
+          },
+          (errMsg) => alert(errMsg)
+        );
+      });
+    }
+
+    // Word / PDF Upload handler
+    const docInput = document.getElementById("docUploadInput");
+    if (docInput) {
+      docInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file || !pendingUploadTarget) return;
+        const target = pendingUploadTarget;
+        e.target.value = "";
+        handleDocUpload(file, target);
+      });
+    }
+
+    // JSON Import
+    document.getElementById("jsonImportInput").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          if (!parsed.tpList || !parsed.elemen || !parsed.identity) {
+            throw new Error("Format file tidak sesuai.");
+          }
+          state = parsed;
+          saveState("Data backup berhasil dipulihkan.");
+          renderCurrentPage();
+        } catch (err) {
+          alert("Gagal memulihkan backup: " + err.message);
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = "";
+    });
+
+    // Modal close
+    document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
+    document.getElementById("modalBackdrop").addEventListener("click", (e) => {
+      if (e.target.id === "modalBackdrop") closeModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeModal();
+    });
+
+    // Login screen bindings
+    document.querySelectorAll("#loginRoleTabs .login-role-tab").forEach(tab => {
+      tab.addEventListener("click", () => setLoginRole(tab.dataset.loginRole));
+    });
+
+    const togglePwdBtn = document.getElementById("loginTogglePwd");
+    const pwdInput = document.getElementById("loginPassword");
+    if (togglePwdBtn && pwdInput) {
+      togglePwdBtn.addEventListener("click", () => {
+        pwdInput.type = pwdInput.type === "password" ? "text" : "password";
+      });
+    }
+
+    const demoUserBtn = document.getElementById("btnFillDemoUser");
+    if (demoUserBtn) {
+      demoUserBtn.addEventListener("click", () => {
+        setLoginRole("user");
+        document.getElementById("loginUsername").value = "guru";
+        document.getElementById("loginPassword").value = "guru123";
+      });
+    }
+
+    const demoAdminBtn = document.getElementById("btnFillDemoAdmin");
+    if (demoAdminBtn) {
+      demoAdminBtn.addEventListener("click", () => {
+        setLoginRole("admin");
+        document.getElementById("loginUsername").value = "admin";
+        document.getElementById("loginPassword").value = "admin123";
+      });
+    }
+
+    const loginForm = document.getElementById("loginForm");
+    if (loginForm) {
+      loginForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const u = document.getElementById("loginUsername").value;
+        const p = document.getElementById("loginPassword").value;
+        const remember = document.getElementById("loginRemember").checked;
+        const errEl = document.getElementById("loginError");
+        const res = window.SIAP_AUTH.login(u, p, selectedLoginRole, remember);
+        if (!res.ok) {
+          errEl.textContent = res.message;
+          errEl.style.display = "block";
+          return;
+        }
+        errEl.style.display = "none";
+        document.getElementById("loginPassword").value = "";
+        enterApp(res.session);
+        showToast(`Selamat datang, ${res.session.nama}!`);
+      });
+    }
+
+    const logoutBtn = document.getElementById("btnLogout");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", () => {
+        window.SIAP_AUTH.logout();
+        currentSession = null;
+        ui.page = "dashboard";
+        showLoginScreen();
+        showToast("Anda telah keluar dari SIAP-PAK-SMP.");
+      });
+    }
+
+    // Check existing login session
+    const savedSession = window.SIAP_AUTH ? window.SIAP_AUTH.getSession() : null;
+    if (savedSession) {
+      enterApp(savedSession);
+    } else {
+      showLoginScreen();
+    }
+  }
+
+  init();
+})();
