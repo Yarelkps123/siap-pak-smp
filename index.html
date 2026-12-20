@@ -62,23 +62,34 @@
       <div class="login-form-panel">
         <div class="login-card">
           <div class="login-card-header">
-            <h3>Masuk ke Aplikasi</h3>
-            <p>Pilih jenis akun dan masukkan kredensial Anda</p>
+            <h3 id="loginCardTitle">Masuk ke Aplikasi</h3>
+            <p id="loginCardSubtitle">Pilih jenis akun dan masukkan kredensial Anda</p>
           </div>
 
-          <!-- Role Switcher Tabs -->
-          <div class="login-role-tabs" role="tablist" aria-label="Pilih Peran Login" id="loginRoleTabs">
+          <!-- Auth Mode Switch: Masuk / Daftar -->
+          <div class="login-auth-switch" id="loginAuthSwitch">
+            <button type="button" class="login-auth-btn active" id="btnModeLogin">Masuk</button>
+            <button type="button" class="login-auth-btn" id="btnModeRegister">Daftar User Baru</button>
+          </div>
+
+          <!-- Role Switcher Tabs (Login Mode) -->
+          <div class="login-role-tabs login-role-tabs-3" role="tablist" aria-label="Pilih Peran Login" id="loginRoleTabs">
             <button type="button" class="login-role-tab active" data-login-role="user" role="tab" aria-selected="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-              <span>User (Guru)</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span>Guru</span>
+            </button>
+            <button type="button" class="login-role-tab" data-login-role="pengawas" role="tab" aria-selected="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span>Pengawas</span>
             </button>
             <button type="button" class="login-role-tab" data-login-role="admin" role="tab" aria-selected="false">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              <span>Master Admin</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>Admin</span>
             </button>
           </div>
 
           <div class="login-error" id="loginError" role="alert" style="display:none;"></div>
+          <div class="login-success" id="loginSuccess" role="status" style="display:none;"></div>
 
           <form id="loginForm" class="login-form" novalidate>
             <div class="form-field">
@@ -113,20 +124,69 @@
             </button>
           </form>
 
+          <!-- Self-Registration Form (User Baru) -->
+          <form id="registerForm" class="login-form" style="display:none;" novalidate>
+            <div class="form-field">
+              <label for="regNama">Nama Lengkap *</label>
+              <input type="text" id="regNama" class="input" placeholder="cth: Dina Lestari, S.Th." required>
+            </div>
+            <div class="login-reg-row">
+              <div class="form-field">
+                <label for="regUsername">Username *</label>
+                <input type="text" id="regUsername" class="input" placeholder="min. 3 huruf" autocomplete="username" required>
+              </div>
+              <div class="form-field">
+                <label for="regRole">Daftar Sebagai *</label>
+                <select id="regRole" class="select">
+                  <option value="user">User (Guru)</option>
+                  <option value="pengawas">Pengawas (Baca Saja)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="regEmail">Email</label>
+              <input type="email" id="regEmail" class="input" placeholder="nama@sekolah.sch.id">
+            </div>
+            <div class="form-field">
+              <label for="regSekolah">Nama Sekolah / Instansi</label>
+              <input type="text" id="regSekolah" class="input" placeholder="cth: SMP Negeri 1 Kapuas">
+            </div>
+            <div class="login-reg-row">
+              <div class="form-field">
+                <label for="regPassword">Kata Sandi *</label>
+                <input type="password" id="regPassword" class="input" placeholder="min. 4 karakter" autocomplete="new-password" required>
+              </div>
+              <div class="form-field">
+                <label for="regConfirm">Ulangi Sandi *</label>
+                <input type="password" id="regConfirm" class="input" placeholder="ulangi sandi" autocomplete="new-password" required>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-sage login-submit" id="regSubmitBtn">
+              Daftar Akun Baru
+            </button>
+            <button type="button" class="btn btn-sm" id="btnBackToLogin" style="width:100%;">
+              ← Sudah punya akun? Kembali ke Login
+            </button>
+          </form>
+
           <!-- Demo Account Helper -->
-          <div class="login-demo-box">
+          <div class="login-demo-box" id="loginDemoBox">
             <div class="login-demo-title">Akun Demo Template (Klik untuk isi otomatis)</div>
-            <div class="login-demo-grid">
+            <div class="login-demo-grid login-demo-grid-3">
               <button type="button" class="login-demo-btn" id="btnFillDemoUser">
                 <strong>User (Guru)</strong>
                 <span><code>guru</code> / <code>guru123</code></span>
+              </button>
+              <button type="button" class="login-demo-btn login-demo-pengawas" id="btnFillDemoPengawas">
+                <strong>Pengawas</strong>
+                <span><code>pengawas</code> / <code>pengawas123</code></span>
               </button>
               <button type="button" class="login-demo-btn login-demo-admin" id="btnFillDemoAdmin">
                 <strong>Master Admin</strong>
                 <span><code>admin</code> / <code>admin123</code></span>
               </button>
             </div>
-            <div class="login-demo-note">Template login lokal berbasis browser (<code>localStorage</code>). Cocok untuk demo &amp; prototipe sebelum terhubung ke server/database.</div>
+            <div class="login-demo-note">Template login lokal berbasis browser (<code>localStorage</code>). Akun baru yang didaftarkan tersimpan di perangkat ini.</div>
           </div>
         </div>
       </div>
@@ -199,15 +259,15 @@
           <span>Prosem (Semester)</span>
         </button>
 
-        <div class="nav-section-label">Pengaturan</div>
+        <div class="nav-section-label" id="navSettingsLabel">Pengaturan</div>
         <button class="nav-item" data-page="users" id="navUsersItem" style="display:none;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
           <span>Kelola Pengguna</span>
           <span class="nav-badge" style="background:rgba(212,164,55,0.3);color:#FFF3C4;">Admin</span>
         </button>
-        <button class="nav-item" data-page="identitas">
+        <button class="nav-item" data-page="identitas" id="navIdentitasItem">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-6h6v6"/></svg>
-          <span>Identitas &amp; Backup</span>
+          <span id="navIdentitasLabel">Identitas &amp; Backup</span>
         </button>
       </nav>
 
@@ -250,7 +310,7 @@
             <button data-grade="9"><span class="grade-label-long">Kelas </span>IX</button>
           </div>
 
-          <div class="export-wrap">
+          <div class="export-wrap" id="topbarExportWrap">
             <button class="btn btn-gold" id="exportToggleBtn">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span class="export-label">Cetak / Ekspor</span>
@@ -268,13 +328,17 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
                 <span>Ekspor Excel (.xls)</span>
               </button>
-              <hr>
+              <hr id="exportJsonDivider">
               <button id="btnExportJson">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 <span>Backup Semua Data (.json)</span>
               </button>
             </div>
           </div>
+          <span class="pengawas-topbar-badge" id="pengawasTopbarBadge" style="display:none;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Mode Pengawas (Baca Saja)</span>
+          </span>
         </div>
       </header>
 
@@ -308,6 +372,21 @@
 
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Pengawas Watermark & Privacy Shield (Anti-Copy / Screenshot Deterrent) -->
+  <div class="pengawas-watermark" id="pengawasWatermark" aria-hidden="true"></div>
+  <div class="pengawas-shield" id="pengawasShield" aria-hidden="true">
+    <div class="pengawas-shield-card">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <h3>Konten Dilindungi — Mode Pengawas</h3>
+      <p id="pengawasShieldMsg">Tampilan disembunyikan sementara saat jendela tidak aktif atau terdeteksi upaya tangkapan layar. Klik di sini untuk melanjutkan membaca.</p>
+      <button type="button" class="btn btn-primary btn-sm" id="btnResumePengawasView">Lanjutkan Membaca</button>
+    </div>
+  </div>
+  <div class="pengawas-print-block" id="pengawasPrintBlock">
+    <h2>Akses Cetak &amp; Unduh Dinonaktifkan</h2>
+    <p>Akun Pengawas pada SIAP-PAK-SMP hanya memiliki izin membaca (Read-Only).</p>
+  </div>
 
   <!-- Client-side Word (.docx) & PDF (.pdf) readers -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js" defer></script>
