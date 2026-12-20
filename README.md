@@ -6,9 +6,11 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 
 ## Fitur Lengkap
 
-1. **Login Template (User & Master Admin)** (`auth.js`)
-   - **User (Guru):** `guru` / `guru123` — akses penuh perangkat ajar, upload dokumen, cetak/ekspor, edit logo sekolah & foto profil sendiri.
-   - **Master Admin:** `admin` / `admin123` — semua akses guru + menu **Kelola Pengguna** (tambah/edit/reset sandi, aktif/nonaktif, hapus akun) & **Reset Data Awal**.
+1. **Login Template & Daftar User Baru** (`auth.js`)
+   - Tersedia tombol **Daftar User Baru** di halaman login untuk mendaftarkan akun **User (Guru)** atau **Pengawas** secara mandiri.
+   - **User (Guru):** `guru` / `guru123` — akses penuh perangkat ajar, upload dokumen, cetak/ekspor PDF/Word/Excel, edit logo sekolah & foto profil sendiri. **Tidak dapat mengakses bagian Cadangan & Pulihkan Data maupun Backup JSON.**
+   - **Pengawas (Read-Only):** `pengawas` / `pengawas123` — hanya dapat login dan membaca (Beranda, CP, TP, ATP, KKTP, Modul Ajar, Prota, Prosem). Fitur download, cetak/PDF, copy/cut, klik kanan, drag/seleksi teks, edit, dan upload dinonaktifkan, disertai watermark pengguna & layar pelindung otomatis saat jendela kehilangan fokus / upaya tangkapan layar.
+   - **Master Admin:** `admin` / `admin123` — semua akses penuh + menu **Kelola Pengguna** (tambah/edit/reset sandi, aktif/nonaktif, hapus akun untuk Guru, Pengawas, dan Admin), **Cadangan & Pulihkan Data (JSON)**, dan **Reset Data Awal**.
    - *(Catatan: autentikasi lokal berbasis `localStorage` untuk demo/prototipe/penggunaan lokal.)*
 
 2. **Perangkat Kurikulum Terintegrasi** (`data.js`, `modul.js`, `app.js`)
