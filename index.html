@@ -74,10 +74,14 @@
           </div>
 
           <!-- Role Switcher Tabs (Login Mode) -->
-          <div class="login-role-tabs login-role-tabs-3" role="tablist" aria-label="Pilih Peran Login" id="loginRoleTabs">
+          <div class="login-role-tabs login-role-tabs-4" role="tablist" aria-label="Pilih Peran Login" id="loginRoleTabs">
             <button type="button" class="login-role-tab active" data-login-role="user" role="tab" aria-selected="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
               <span>Guru</span>
+            </button>
+            <button type="button" class="login-role-tab" data-login-role="mgmp" role="tab" aria-selected="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <span>MGMP</span>
             </button>
             <button type="button" class="login-role-tab" data-login-role="pengawas" role="tab" aria-selected="false">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -149,8 +153,12 @@
               <input type="email" id="regEmail" class="input" placeholder="nama@sekolah.sch.id">
             </div>
             <div class="form-field">
-              <label for="regSekolah">Nama Sekolah / Instansi</label>
+              <label for="regSekolah">Unit Tugas (Sekolah / Instansi)</label>
               <input type="text" id="regSekolah" class="input" placeholder="cth: SMP Negeri 1 Kapuas">
+            </div>
+            <div class="form-field">
+              <label for="regMgmp">Wilayah / MGMP PAK SMP</label>
+              <input type="text" id="regMgmp" class="input" placeholder="cth: MGMP PAK SMP Kab. Kapuas" value="MGMP PAK SMP Kab. Kapuas">
             </div>
             <div class="login-reg-row">
               <div class="form-field">
@@ -173,10 +181,14 @@
           <!-- Demo Account Helper -->
           <div class="login-demo-box" id="loginDemoBox">
             <div class="login-demo-title">Akun Demo Template (Klik untuk isi otomatis)</div>
-            <div class="login-demo-grid login-demo-grid-3">
+            <div class="login-demo-grid login-demo-grid-4">
               <button type="button" class="login-demo-btn" id="btnFillDemoUser">
                 <strong>User (Guru)</strong>
                 <span><code>guru</code> / <code>guru123</code></span>
+              </button>
+              <button type="button" class="login-demo-btn login-demo-mgmp" id="btnFillDemoMgmp">
+                <strong>Ketua MGMP</strong>
+                <span><code>mgmp</code> / <code>mgmp123</code></span>
               </button>
               <button type="button" class="login-demo-btn login-demo-pengawas" id="btnFillDemoPengawas">
                 <strong>Pengawas</strong>
@@ -264,7 +276,7 @@
         <button class="nav-item" data-page="users" id="navUsersItem" style="display:none;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
           <span>Kelola Pengguna</span>
-          <span class="nav-badge" style="background:rgba(212,164,55,0.3);color:#FFF3C4;">Admin</span>
+          <span class="nav-badge" id="navUsersBadge" style="background:rgba(212,164,55,0.3);color:#FFF3C4;">Admin</span>
         </button>
         <button class="nav-item" data-page="identitas" id="navIdentitasItem">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-6h6v6"/></svg>
