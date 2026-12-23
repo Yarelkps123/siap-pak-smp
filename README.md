@@ -27,8 +27,9 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
    - Tersedia pada halaman **CP**, **TP**, **ATP**, dan **KKTP**.
    - Mendukung `.docx` (`mammoth.js`), `.pdf` berbasis teks (`pdf.js`), `.doc` (HTML/ekspor SIAP-PAK-SMP), dan `.txt` dengan modal pratinjau sebelum diterapkan.
 
-4. **Logo Sekolah (NPSN Kemendikdasmen) & Foto Pengguna**
-   - User (Guru) & Master Admin dapat mengunggah **Logo Aplikasi / Logo Sekolah** (`PNG/JPG/WEBP/SVG` atau URL) dan mengecek **NPSN 8 digit** melalui tautan resmi Kemendikdasmen.
+4. **Logo Aplikasi, Logo Sekolah & Foto Pengguna**
+   - **Logo Aplikasi** (sidebar & halaman login) **hanya dapat diubah oleh Master Admin**.
+   - **Logo Sekolah** (Kop Surat PDF & Word) dapat diunggah/diubah oleh **User (Guru)** dan **Master Admin** (`PNG/JPG/WEBP/SVG`).
    - Setiap akun memiliki **Foto Pengguna** terpisah (tampil di sidebar, Beranda, dan Kelola Pengguna).
 
 5. **Cetak, Ekspor & Cadangan**
