@@ -10,6 +10,7 @@
     dinas: "DINAS PENDIDIKAN DAN KEBUDAYAAN",
     sekolah: "SMP NEGERI HARAPAN BANGSA",
     npsn: "10203040",
+    logoAplikasi: "",
     logoSekolah: "",
     alamat: "Jl. Pendidikan No. 45, Kec. Tengah, Telp. (021) 555-0192",
     tahunAjaran: "2026/2027",
