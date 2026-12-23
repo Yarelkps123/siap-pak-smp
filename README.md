@@ -27,23 +27,34 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
    - Tersedia pada halaman **CP**, **TP**, **ATP**, dan **KKTP**.
    - Mendukung `.docx` (`mammoth.js`), `.pdf` berbasis teks (`pdf.js`), `.doc` (HTML/ekspor SIAP-PAK-SMP), dan `.txt` dengan modal pratinjau sebelum diterapkan.
 
-4. **Logo Aplikasi, Logo Sekolah & Foto Pengguna**
-   - **Logo Aplikasi** (sidebar & halaman login) **hanya dapat diubah oleh Master Admin**.
-   - **Logo Sekolah** (Kop Surat PDF & Word) dapat diunggah/diubah oleh **User (Guru)** dan **Master Admin** (`PNG/JPG/WEBP/SVG`).
+4. **Multi-Tenant Workspace & Sistem Master Template**
+   - **Master Template Bank (`siap_pak_smp_master_v1`):** Dikelola oleh **Master Admin** tanpa menimpa draf guru yang sudah diedit.
+   - **Ruang Kerja Pribadi per Guru (`siap_pak_smp_ws_<user_id>`):** Saat login pertama kali, guru dapat memilih **Salin dari Master Template** atau mulai ruang kosong. Data sekolah, logo, CP/TP/ATP/KKTP/Modul/Prota/Prosem terisolasi per akun guru.
+   - **Peninjauan Pengawas & Admin:** Dropdown **Pilih Ruang Kerja** memungkinkan **Pengawas** (Read-Only penuh) maupun **Master Admin** meninjau ruang kerja guru tanpa mengubah data mereka.
+   - Blueprint database relasional PostgreSQL/Supabase Multi-Tenant tersedia di [`schema.sql`](./schema.sql).
+
+5. **Logo Aplikasi, Logo Dinas/Sekolah, Foto Pengguna & Layout Editor**
+   - **Logo Aplikasi** (sidebar & halaman login) disimpan global dan **hanya dapat diubah oleh Master Admin**.
+   - **Logo Dinas Pendidikan (kiri)** & **Logo Sekolah (kanan)** pada Kop Surat dapat diunggah/diubah oleh **User (Guru)** dan **Master Admin**.
+   - **Layout Editor (Atur Tampilan Cetak):** Pilih ukuran kertas (`A4` / `F4`), orientasi (`Landscape` / `Portrait`), margin (`10/12/15/20 mm`), font (`Calibri`, `Times New Roman`, `Arial`, `Georgia`), ukuran font, dan posisi logo kop surat.
    - Setiap akun memiliki **Foto Pengguna** terpisah (tampil di sidebar, Beranda, dan Kelola Pengguna).
 
-5. **Cetak, Ekspor & Cadangan**
-   - **Cetak / Simpan PDF** lengkap dengan Kop Surat berlogo & tanda tangan Kepala Sekolah + Guru.
-   - **Ekspor Word (`.doc`)**, **Ekspor Excel (`.xls`)**, dan **Backup/Pulihkan JSON (`.json`)**.
+6. **Mesin Ekspor Multi-Format & Cadangan**
+   - **Cetak / Simpan PDF** dengan tata letak dinamis (`@page` sesuai Layout Editor), Kop Surat berlogo & tanda tangan.
+   - **Ekspor Word (`.docx`)** asli menggunakan `docx.js` *(fallback otomatis ke `.doc` saat offline)*.
+   - **Ekspor Excel (`.xlsx`)** asli menggunakan **SheetJS** dengan rumus `SUM(...)`, plus **Paket Excel Lengkap (`.xlsx`)** berisi 7 sheet (`CP`, `TP`, `ATP`, `KKTP`, `Prota`, `Prosem S1`, `Prosem S2`).
+   - **Backup/Pulihkan JSON (`.json`)** khusus Master Admin.
 
 ## Struktur File
-- `index.html` — Kerangka aplikasi & tampilan login
-- `styles.css` — Tema visual responsif & gaya cetak dokumen resmi
-- `data.js` — Data awal CP, TP, Prota, Prosem, KKTP (Kelas VII–IX)
-- `auth.js` — Template manajemen akun & sesi login lokal
+- `index.html` — Kerangka aplikasi, template login, modal & pustaka ekspor
+- `styles.css` — Tema visual responsif, workspace bar, layout editor & gaya cetak
+- `data.js` — Data awal CP, TP, Prota, Prosem, KKTP (Kelas VII–IX) & default layout
+- `auth.js` — Template manajemen akun (`admin`, `user`, `pengawas`) & registrasi lokal
 - `modul.js` — Generator Modul Ajar Pembelajaran Mendalam (8 DPL)
 - `importer.js` — Pembaca otomatis file Word (`.docx`/`.doc`) & PDF
-- `app.js` — Logika utama aplikasi, CRUD, matriks Prosem & ekspor
+- `exporters.js` — Mesin ekspor `.docx`, `.xlsx` (berrumus) & CSS Layout Editor
+- `schema.sql` — Skema PostgreSQL/Supabase Multi-Tenant + RLS (siap migrasi cloud)
+- `app.js` — Logika utama aplikasi, isolasi workspace, CRUD, matriks Prosem & ekspor
 
 ## Catatan Penggunaan
 - Semua perubahan otomatis tersimpan di `localStorage` browser perangkat Anda. Gunakan **Backup JSON** secara berkala untuk menyimpan arsip atau memindahkan data antar perangkat.
