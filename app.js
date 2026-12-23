@@ -58,6 +58,7 @@
   let state = loadMasterTemplate();
   let currentSession = null;
   let activeWorkspaceId = "master"; // 'master' | <userId>
+  let activeUnitFilter = "all"; // 'all' | <sekolah>
   let selectedLoginRole = "user";
   let authScreenMode = "login"; // 'login' | 'register'
 
@@ -65,15 +66,31 @@
     return !!(currentSession && currentSession.role === "admin");
   }
 
+  function isMgmp() {
+    return !!(currentSession && currentSession.role === "mgmp");
+  }
+
   function isPengawas() {
     return !!(currentSession && currentSession.role === "pengawas");
+  }
+
+  function canManageUsers() {
+    return isAdmin() || isMgmp();
+  }
+
+  function canAccessBackup() {
+    return isAdmin() || isMgmp();
+  }
+
+  function getOwnWorkspaceId() {
+    if (!currentSession) return "master";
+    return isAdmin() ? "master" : currentSession.userId;
   }
 
   function isViewingOtherTenant() {
     if (!currentSession) return false;
     if (isPengawas()) return true;
-    if (isAdmin() && activeWorkspaceId !== "master") return true;
-    return false;
+    return activeWorkspaceId !== getOwnWorkspaceId();
   }
 
   function blockIfPengawas(actionLabel) {
@@ -81,11 +98,27 @@
       showToast(`Akses ditolak: Akun Pengawas hanya dapat membaca (${actionLabel || "tidak diizinkan"}).`);
       return true;
     }
-    if (isAdmin() && activeWorkspaceId !== "master") {
-      showToast("Anda sedang meninjau ruang kerja guru (Baca Saja). Kembali ke Master Template untuk mengedit.");
+    if (activeWorkspaceId !== getOwnWorkspaceId()) {
+      const targetName = isAdmin() ? "Master Template" : "Ruang Kerja MGMP Saya";
+      showToast(`Sedang meninjau ruang kerja guru (Baca Saja). Kembali ke ${targetName} untuk mengedit.`);
       return true;
     }
     return false;
+  }
+
+  function getVisibleGurusInScope() {
+    const allUsers = window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+    const gurus = allUsers.filter(u => u.role === "user");
+    if (isAdmin()) return gurus;
+    if (isMgmp() && currentSession) {
+      return gurus.filter(u => u.mgmpId === currentSession.mgmpId);
+    }
+    if (isPengawas() && currentSession) {
+      // Pengawas can read-only all gurus/users inside their assigned MGMP (or all if 'all')
+      if (!currentSession.mgmpId || currentSession.mgmpId === "all") return gurus;
+      return gurus.filter(u => u.mgmpId === currentSession.mgmpId);
+    }
+    return [];
   }
 
   // ==================== MULTI-TENANT STORAGE ENGINE ====================
@@ -242,7 +275,7 @@
 
   function saveState(toastMsg) {
     if (isPengawas()) return;
-    if (isAdmin() && activeWorkspaceId !== "master") return;
+    if (activeWorkspaceId !== getOwnWorkspaceId()) return;
     if (!state.meta) state.meta = {};
     state.meta.updatedAt = new Date().toISOString().slice(0, 10);
     const key = (isAdmin() && activeWorkspaceId === "master")
@@ -478,7 +511,10 @@
 
   function applyRoleUiState() {
     const admin = isAdmin();
+    const mgmp = isMgmp();
     const pengawas = isPengawas();
+    const allowBackup = canAccessBackup();
+    const allowUsers = canManageUsers();
     document.body.classList.toggle("pengawas-mode", pengawas);
     if (!pengawas) document.body.classList.remove("pengawas-blurred");
     renderPengawasWatermark();
@@ -490,33 +526,63 @@
     const expJsonDiv = document.getElementById("exportJsonDivider");
     if (expWrap) expWrap.style.display = pengawas ? "none" : "block";
     if (pengawasBadge) pengawasBadge.style.display = pengawas ? "inline-flex" : "none";
-    if (expJsonBtn) expJsonBtn.style.display = admin ? "flex" : "none";
-    if (expJsonDiv) expJsonDiv.style.display = admin ? "block" : "none";
+    if (expJsonBtn) expJsonBtn.style.display = allowBackup ? "flex" : "none";
+    if (expJsonDiv) expJsonDiv.style.display = allowBackup ? "block" : "none";
 
     // Sidebar menu visibility by role
     const navUsers = document.getElementById("navUsersItem");
+    const navUsersBadge = document.getElementById("navUsersBadge");
     const navIdentitas = document.getElementById("navIdentitasItem");
     const navIdentitasLabel = document.getElementById("navIdentitasLabel");
     const navSettingsLabel = document.getElementById("navSettingsLabel");
-    if (navUsers) navUsers.style.display = admin ? "flex" : "none";
+    if (navUsers) navUsers.style.display = allowUsers ? "flex" : "none";
+    if (navUsersBadge) {
+      navUsersBadge.textContent = admin ? "Admin" : "MGMP";
+      navUsersBadge.style.background = admin ? "rgba(212,164,55,0.3)" : "rgba(164,108,168,0.45)";
+      navUsersBadge.style.color = admin ? "#FFF3C4" : "#F7E8F8";
+    }
     if (navIdentitas) navIdentitas.style.display = pengawas ? "none" : "flex";
     if (navSettingsLabel) navSettingsLabel.style.display = pengawas ? "none" : "block";
     if (navIdentitasLabel) {
-      navIdentitasLabel.textContent = admin ? "Identitas & Backup" : "Identitas Sekolah";
+      navIdentitasLabel.textContent = admin ? "Identitas & Backup" : mgmp ? "Identitas MGMP & Backup" : "Identitas Sekolah";
     }
+  }
+
+  function buildUnitAndGuruSelectors(gurusInScope, extraSelfOptionHtml) {
+    const units = [...new Set(gurusInScope.map(g => (g.sekolah || "").trim()).filter(Boolean))].sort();
+    if (activeUnitFilter !== "all" && !units.includes(activeUnitFilter)) {
+      activeUnitFilter = "all";
+    }
+    const filteredGurus = activeUnitFilter === "all"
+      ? gurusInScope
+      : gurusInScope.filter(g => (g.sekolah || "").trim() === activeUnitFilter);
+
+    const unitOpts = units.map(u => `<option value="${esc(u)}" ${activeUnitFilter === u ? "selected" : ""}>${esc(u)}</option>`).join("");
+    const guruOpts = filteredGurus.map(g => {
+      const exists = hasUserWorkspace(g.id);
+      const unitLabel = g.sekolah ? ` — ${g.sekolah}` : "";
+      return `<option value="${esc(g.id)}" ${activeWorkspaceId === g.id ? "selected" : ""}>${esc(g.nama)}${esc(unitLabel)} (${exists ? "Aktif" : "Default"})</option>`;
+    }).join("");
+
+    return `
+      <select class="workspace-select" id="wsUnitFilterSelect" aria-label="Filter Unit Tugas">
+        <option value="all" ${activeUnitFilter === "all" ? "selected" : ""}>Semua Unit Tugas (${units.length})</option>
+        ${unitOpts}
+      </select>
+      <select class="workspace-select" id="wsSwitcherSelect" aria-label="Pilih Nama Guru">
+        ${extraSelfOptionHtml}
+        ${guruOpts || `<option disabled>(Belum ada guru pada unit ini)</option>`}
+      </select>
+    `;
   }
 
   function renderWorkspaceBar() {
     const bar = document.getElementById("workspaceBar");
     if (!bar || !currentSession) return;
     bar.style.display = "flex";
-    bar.classList.remove("is-master", "is-pengawas");
+    bar.classList.remove("is-master", "is-mgmp", "is-pengawas");
 
-    const allGuru = (window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : []).filter(u => u.role === "user");
-    const guruOptions = allGuru.map(g => {
-      const exists = hasUserWorkspace(g.id);
-      return `<option value="${esc(g.id)}" ${activeWorkspaceId === g.id ? "selected" : ""}>Ruang Guru: ${esc(g.nama)} (${exists ? "Aktif" : "Belum salin"})</option>`;
-    }).join("");
+    const gurusInScope = getVisibleGurusInScope();
 
     if (isAdmin()) {
       const isMaster = activeWorkspaceId === "master";
@@ -525,29 +591,43 @@
         <div class="workspace-bar-left">
           <span class="workspace-pill">${isMaster ? "Master Template" : "Tinjau Guru (Baca)"}</span>
           <span>${isMaster
-            ? "Perubahan di sini hanya memperbarui <strong>Master Bank</strong> dan <strong>tidak menimpa</strong> draf guru yang sudah diedit."
-            : "Anda sedang meninjau ruang kerja guru dalam mode <strong>Baca Saja</strong>."
+            ? "Perubahan di sini hanya memperbarui <strong>Master Bank</strong> dan <strong>tidak menimpa</strong> draf guru."
+            : "Meninjau ruang kerja guru (<strong>Baca Saja</strong>). Pilih Master Template untuk mengedit bank baku."
           }</span>
         </div>
         <div class="workspace-bar-right">
-          <select class="workspace-select" id="wsSwitcherSelect" aria-label="Pilih Ruang Kerja">
-            <option value="master" ${isMaster ? "selected" : ""}>Master Template (Bank Baku)</option>
-            ${guruOptions}
-          </select>
+          ${buildUnitAndGuruSelectors(gurusInScope, `<option value="master" ${isMaster ? "selected" : ""}>Master Template (Bank Baku)</option>`)}
+        </div>
+      `;
+    } else if (isMgmp()) {
+      const isOwn = activeWorkspaceId === currentSession.userId;
+      bar.classList.add("is-mgmp");
+      bar.innerHTML = `
+        <div class="workspace-bar-left">
+          <span class="workspace-pill">${isOwn ? "Ketua MGMP" : "Tinjau Guru (Baca)"}</span>
+          <span>${isOwn
+            ? `<strong>${esc(currentSession.mgmpNama || "MGMP PAK SMP")}</strong> • Admin Lokal (${gurusInScope.length} guru binaan).`
+            : `Meninjau perangkat ajar guru binaan (<strong>Baca Saja</strong>). Kembali ke Ruang Kerja MGMP untuk mengedit.`
+          }</span>
+        </div>
+        <div class="workspace-bar-right">
+          ${isOwn ? `<button type="button" class="btn btn-sm" id="btnCloneFromMasterBar">↻ Salin Master</button>` : ""}
+          ${buildUnitAndGuruSelectors(gurusInScope, `<option value="${esc(currentSession.userId)}" ${isOwn ? "selected" : ""}>Ruang Kerja MGMP Saya</option>`)}
         </div>
       `;
     } else if (isPengawas()) {
       bar.classList.add("is-pengawas");
+      const activeGuru = gurusInScope.find(g => g.id === activeWorkspaceId);
       bar.innerHTML = `
         <div class="workspace-bar-left">
           <span class="workspace-pill">Pengawas • Baca Saja</span>
-          <span>Menampilkan perangkat ajar secara <strong>read-only</strong> (tanpa download, salin, edit, upload).</span>
+          <span>${activeGuru
+            ? `Membaca: <strong>${esc(activeGuru.nama)}</strong> (${esc(activeGuru.sekolah || "Tanpa unit")})`
+            : `Menampilkan <strong>Master Template</strong> • Pilih Unit Tugas / Nama Guru di kanan.`
+          }</span>
         </div>
         <div class="workspace-bar-right">
-          <select class="workspace-select" id="wsSwitcherSelect" aria-label="Pilih Ruang Kerja untuk Ditinjau">
-            <option value="master" ${activeWorkspaceId === "master" ? "selected" : ""}>Master Template (Standar Nasional)</option>
-            ${guruOptions}
-          </select>
+          ${buildUnitAndGuruSelectors(gurusInScope, `<option value="master" ${activeWorkspaceId === "master" ? "selected" : ""}>Master Template (Standar Nasional)</option>`)}
         </div>
       `;
     } else {
@@ -555,12 +635,28 @@
       bar.innerHTML = `
         <div class="workspace-bar-left">
           <span class="workspace-pill">Ruang Kerja Pribadi</span>
-          <span>Akun: <strong>${esc(currentSession.nama)}</strong> • Data terisolasi khusus sekolah Anda${clonedAt ? ` • Disalin dari Master (${esc(clonedAt)})` : ""}.</span>
+          <span><strong>${esc(currentSession.nama)}</strong> • ${esc(currentSession.mgmpNama || "MGMP PAK SMP")}${clonedAt ? ` • Disalin (${esc(clonedAt)})` : ""}.</span>
         </div>
         <div class="workspace-bar-right">
           <button type="button" class="btn btn-sm" id="btnCloneFromMasterBar">↻ Salin dari Master Template</button>
         </div>
       `;
+    }
+
+    const unitSel = document.getElementById("wsUnitFilterSelect");
+    if (unitSel) {
+      unitSel.onchange = () => {
+        activeUnitFilter = unitSel.value;
+        const nextGurus = activeUnitFilter === "all"
+          ? gurusInScope
+          : gurusInScope.filter(g => (g.sekolah || "").trim() === activeUnitFilter);
+        if (activeUnitFilter !== "all" && nextGurus.length > 0) {
+          activeWorkspaceId = nextGurus[0].id;
+          state = loadWorkspaceById(activeWorkspaceId);
+          ui.modulTpId = null;
+        }
+        renderCurrentPage();
+      };
     }
 
     const sel = document.getElementById("wsSwitcherSelect");
@@ -575,7 +671,7 @@
     }
 
     const btnClone = document.getElementById("btnCloneFromMasterBar");
-    if (btnClone) btnClone.onclick = openCloneMasterModal;
+    if (btnClone) btnClone.onclick = () => openCloneMasterModal(false);
   }
 
   function openCloneMasterModal(isFirstLogin = false) {
@@ -640,9 +736,11 @@
     const rolePill = document.getElementById("sbRolePill");
     if (rolePill) {
       const admin = isAdmin();
+      const mgmp = isMgmp();
       const pengawas = isPengawas();
-      rolePill.textContent = admin ? "MASTER ADMIN" : pengawas ? "PENGAWAS • BACA" : "USER • GURU";
+      rolePill.textContent = admin ? "MASTER ADMIN" : mgmp ? "KETUA MGMP" : pengawas ? "PENGAWAS • BACA" : "USER • GURU";
       rolePill.classList.toggle("is-admin", admin);
+      rolePill.classList.toggle("is-mgmp", mgmp);
       rolePill.classList.toggle("is-pengawas", pengawas);
     }
     const displayName = (currentSession && currentSession.nama) || id.namaGuru || "Guru PAK-BP";
@@ -723,8 +821,8 @@
 
   // ==================== NAVIGATION & HEADER ====================
   function navigate(page) {
-    if (page === "users" && !isAdmin()) {
-      showToast("Halaman Kelola Pengguna hanya untuk Master Admin.");
+    if (page === "users" && !canManageUsers()) {
+      showToast("Halaman Kelola Pengguna hanya untuk Master Admin & Ketua MGMP PAK SMP.");
       return;
     }
     if (page === "identitas" && isPengawas()) {
@@ -739,11 +837,14 @@
       btn.classList.toggle("active", btn.dataset.page === page);
     });
     const meta = PAGE_META[page] || PAGE_META.dashboard;
-    document.getElementById("pageHeading").textContent = meta.title;
+    document.getElementById("pageHeading").textContent =
+      (page === "users" && isMgmp()) ? "Kelola Guru & Pengawas MGMP" : meta.title;
     document.getElementById("pageCrumb").textContent =
-      (page === "identitas" && !isAdmin())
-        ? "Kop Surat, Logo Sekolah, Foto Pengguna, dan Tanda Tangan Dokumen"
-        : meta.crumb;
+      (page === "identitas" && !canAccessBackup())
+        ? "Kop Surat, Logo Dinas/Sekolah, Foto Pengguna & Layout Cetak"
+        : (page === "users" && isMgmp())
+          ? `Admin Lokal • ${currentSession.mgmpNama || "MGMP PAK SMP"}`
+          : meta.crumb;
     document.getElementById("sidebar").classList.remove("open");
     document.getElementById("sidebarOverlay").classList.remove("open");
     renderCurrentPage();
@@ -761,7 +862,7 @@
       case "modul":     container.innerHTML = viewModulAjar(); break;
       case "prota":     container.innerHTML = viewProta(); break;
       case "prosem":    container.innerHTML = viewProsem(); break;
-      case "users":     container.innerHTML = isAdmin() ? viewUsers() : viewDashboard(); break;
+      case "users":     container.innerHTML = canManageUsers() ? viewUsers() : viewDashboard(); break;
       case "identitas": container.innerHTML = isPengawas() ? viewDashboard() : viewIdentitas(); break;
       default:          container.innerHTML = viewDashboard();
     }
@@ -1991,12 +2092,12 @@
             </div>
           </div>
 
-          ${isAdmin() ? `
+          ${canAccessBackup() ? `
           <div class="card">
             <div class="card-header">
               <div>
                 <h3 class="card-title">Cadangan &amp; Pulihkan Data</h3>
-                <div class="card-subtitle">Khusus Master Admin • Arsip &amp; pemulihan seluruh data aplikasi</div>
+                <div class="card-subtitle">${isAdmin() ? "Master Admin • Arsip & pemulihan Master Template" : "Ketua MGMP • Arsip & pemulihan ruang kerja MGMP Anda"}</div>
               </div>
             </div>
             <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
@@ -2008,11 +2109,15 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 Pulihkan dari File JSON
               </button>
+              ${isAdmin() ? `
               <hr style="border:none;border-top:1px solid var(--border);margin:6px 0;">
               <button class="btn btn-danger" id="btnResetDefault" style="width:100%;">
-                Reset Semua ke Data Awal Kurikulum Merdeka
+                Reset Master Template ke Data Awal
               </button>
-              <div class="form-hint">Perhatian (Master Admin): Reset akan mengembalikan seluruh CP, TP, ATP, KKTP, Prota, Prosem, dan Identitas ke data bawaan.</div>
+              <div class="form-hint">Perhatian (Master Admin): Reset hanya mengembalikan Master Template; ruang kerja guru yang sudah disalin tidak tertimpa.</div>
+              ` : `
+              <div class="form-hint">Backup/Restore ini hanya berlaku untuk data lokal MGMP Anda sendiri (tidak memengaruhi Master Template).</div>
+              `}
             </div>
           </div>
           ` : ""}
@@ -2426,19 +2531,24 @@
     `;
   }
 
-  // ==================== VIEW 9: KELOLA PENGGUNA (MASTER ADMIN) ====================
+  // ==================== VIEW 9: KELOLA PENGGUNA (MASTER ADMIN & KETUA MGMP) ====================
   function viewUsers() {
-    const users = window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+    const allUsers = window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+    const users = isAdmin()
+      ? allUsers
+      : allUsers.filter(u => u.mgmpId === currentSession.mgmpId && (u.role === "user" || u.role === "pengawas" || u.id === currentSession.userId));
+
     const total = users.length;
     const adminCount = users.filter(u => u.role === "admin").length;
+    const mgmpCount = users.filter(u => u.role === "mgmp").length;
     const userCount = users.filter(u => u.role === "user").length;
     const pengawasCount = users.filter(u => u.role === "pengawas").length;
     const activeCount = users.filter(u => u.aktif).length;
 
     const rows = users.map(u => {
       const isSelf = currentSession && currentSession.userId === u.id;
-      const roleBadgeCls = u.role === "admin" ? "badge-gold" : u.role === "pengawas" ? "badge-pengawas" : "badge-el-1";
-      const roleLabel = u.role === "admin" ? "Master Admin" : u.role === "pengawas" ? "Pengawas" : "User (Guru)";
+      const roleBadgeCls = u.role === "admin" ? "badge-gold" : u.role === "mgmp" ? "badge-mgmp" : u.role === "pengawas" ? "badge-pengawas" : "badge-el-1";
+      const roleLabel = (window.SIAP_AUTH && window.SIAP_AUTH.ROLE_LABELS[u.role]) || "User (Guru)";
       return `
         <tr>
           <td>
@@ -2452,11 +2562,12 @@
           </td>
           <td><span class="badge-code">${esc(u.username)}</span></td>
           <td class="center">
-            <span class="badge ${roleBadgeCls}">
-              ${roleLabel}
-            </span>
+            <span class="badge ${roleBadgeCls}">${esc(roleLabel)}</span>
           </td>
-          <td>${esc(u.sekolah || "-")}</td>
+          <td>
+            <div>${esc(u.sekolah || "-")}</div>
+            <div class="cell-sub">${esc(u.mgmpNama || "-")}</div>
+          </td>
           <td class="center">
             <button class="kktp-check ${u.aktif ? "memadai" : "belum"}" data-toggle-user="${u.id}" title="Klik untuk aktif/nonaktifkan akun">
               ${u.aktif ? "✓ Aktif" : "✗ Nonaktif"}
@@ -2481,8 +2592,11 @@
       <div class="callout callout-navy">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
         <div>
-          <strong>Panel Master Admin — Template Manajemen Akun SIAP-PAK-SMP.</strong>
-          Data akun disimpan secara lokal di browser (<code>localStorage</code>). Untuk penerapan daring multi-sekolah, modul <code>auth.js</code> dapat dihubungkan ke backend/database Anda.
+          <strong>${isAdmin() ? "Panel Master Admin — Manajemen Global SIAP-PAK-SMP" : `Panel Ketua MGMP PAK SMP — ${esc(currentSession.mgmpNama || "Admin Lokal")}`}.</strong>
+          ${isAdmin()
+            ? "Mengelola seluruh akun Master Admin, Ketua MGMP PAK SMP, Guru PAK, dan Pengawas."
+            : "Sebagai Admin Lokal, Anda dapat menambahkan dan mengelola akun Guru PAK serta Pengawas khusus di wilayah MGMP Anda."
+          }
         </div>
       </div>
 
@@ -2492,34 +2606,34 @@
           <div class="kpi-icon" style="background:var(--primary-soft);color:var(--primary);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></div>
         </div>
         <div class="kpi-card">
-          <div><div class="kpi-label">User (Guru)</div><div class="kpi-value">${userCount}</div><div class="kpi-meta">Akses perangkat ajar</div></div>
-          <div class="kpi-icon" style="background:var(--sage-soft);color:var(--sage);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
+          <div><div class="kpi-label">Guru PAK (User)</div><div class="kpi-value">${userCount}</div><div class="kpi-meta">Ruang kerja pribadi</div></div>
+          <div class="kpi-icon" style="background:var(--el-1-bg);color:var(--el-1);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
         </div>
         <div class="kpi-card">
-          <div><div class="kpi-label">Pengawas</div><div class="kpi-value">${pengawasCount}</div><div class="kpi-meta">Hanya baca (Read-Only)</div></div>
+          <div><div class="kpi-label">Pengawas</div><div class="kpi-value">${pengawasCount}</div><div class="kpi-meta">Read-only per Unit/Guru</div></div>
           <div class="kpi-icon" style="background:var(--sage-soft);color:var(--sage);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></div>
         </div>
         <div class="kpi-card">
-          <div><div class="kpi-label">Master Admin</div><div class="kpi-value">${adminCount}</div><div class="kpi-meta">Akses penuh &amp; Backup</div></div>
+          <div><div class="kpi-label">${isAdmin() ? "MGMP / Admin" : "Status Aktif"}</div><div class="kpi-value">${isAdmin() ? `${mgmpCount} / ${adminCount}` : activeCount}</div><div class="kpi-meta">${isAdmin() ? "Admin Lokal & Pusat" : `${total - activeCount} nonaktif`}</div></div>
           <div class="kpi-icon" style="background:var(--gold-soft);color:var(--gold);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
         </div>
       </div>
 
       <div class="toolbar">
         <div class="toolbar-group">
-          <button class="btn btn-sm" id="btnResetUsersDemo">Reset Akun Demo</button>
+          ${isAdmin() ? `<button class="btn btn-sm" id="btnResetUsersDemo">Reset Akun Demo</button>` : ""}
         </div>
         <button class="btn btn-primary" id="btnAddUser">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          Tambah Pengguna Baru
+          ${isAdmin() ? "Tambah Pengguna Baru" : "Tambah Guru / Pengawas"}
         </button>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Daftar Akun Pengguna SIAP-PAK-SMP</h3>
-            <div class="card-subtitle">Kelola akun User (Guru PAK-BP) dan Master Admin</div>
+            <h3 class="card-title">${isAdmin() ? "Daftar Akun Pengguna SIAP-PAK-SMP" : `Anggota ${esc(currentSession.mgmpNama || "MGMP PAK SMP")}`}</h3>
+            <div class="card-subtitle">${isAdmin() ? "Master Admin, Ketua MGMP PAK SMP, Guru PAK, dan Pengawas" : "Guru & Pengawas binaan dalam wilayah MGMP Anda"}</div>
           </div>
         </div>
         <div class="table-wrap">
@@ -2527,11 +2641,11 @@
             <thead>
               <tr>
                 <th>Nama &amp; Email</th>
-                <th style="width:130px;">Username</th>
-                <th class="center" style="width:130px;">Peran</th>
-                <th>Satuan Pendidikan</th>
-                <th class="center" style="width:120px;">Status</th>
-                <th class="center" style="width:110px;">Dibuat</th>
+                <th style="width:120px;">Username</th>
+                <th class="center" style="width:145px;">Peran</th>
+                <th>Unit Tugas &amp; MGMP</th>
+                <th class="center" style="width:115px;">Status</th>
+                <th class="center" style="width:105px;">Dibuat</th>
                 <th class="actions-col">Aksi</th>
               </tr>
             </thead>
@@ -2544,12 +2658,30 @@
 
   function openUserModal(existingUser) {
     const isEdit = !!existingUser;
+    const defaultMgmpNama = isMgmp()
+      ? (currentSession.mgmpNama || window.SIAP_AUTH.DEFAULT_MGMP_NAME)
+      : window.SIAP_AUTH.DEFAULT_MGMP_NAME;
     const u = existingUser || {
       username: "", nama: "", email: "", role: "user",
-      sekolah: state.identity.sekolah || "", aktif: true
+      sekolah: state.identity.sekolah || "",
+      mgmpNama: defaultMgmpNama,
+      aktif: true
     };
+    const roleOptionsHtml = isAdmin()
+      ? `
+          <option value="user" ${u.role === "user" ? "selected" : ""}>User (Guru PAK-BP)</option>
+          <option value="mgmp" ${u.role === "mgmp" ? "selected" : ""}>Ketua MGMP PAK SMP (Admin Lokal)</option>
+          <option value="pengawas" ${u.role === "pengawas" ? "selected" : ""}>Pengawas (Baca Saja)</option>
+          <option value="admin" ${u.role === "admin" ? "selected" : ""}>Master Admin</option>
+        `
+      : `
+          <option value="user" ${u.role === "user" ? "selected" : ""}>User (Guru PAK-BP)</option>
+          <option value="pengawas" ${u.role === "pengawas" ? "selected" : ""}>Pengawas (Baca Saja)</option>
+          ${isEdit && u.role === "mgmp" ? `<option value="mgmp" selected>Ketua MGMP PAK SMP</option>` : ""}
+        `;
+
     openModal(
-      isEdit ? `Edit Pengguna — ${u.username}` : "Tambah Pengguna Baru",
+      isEdit ? `Edit Pengguna — ${u.username}` : (isAdmin() ? "Tambah Pengguna Baru" : "Tambah Guru / Pengawas MGMP"),
       `
         <form id="userForm" class="form-grid">
           <div class="form-field">
@@ -2559,9 +2691,7 @@
           <div class="form-field">
             <label>Peran Akun *</label>
             <select class="select" name="role">
-              <option value="user" ${u.role === "user" ? "selected" : ""}>User (Guru PAK-BP)</option>
-              <option value="pengawas" ${u.role === "pengawas" ? "selected" : ""}>Pengawas (Baca Saja)</option>
-              <option value="admin" ${u.role === "admin" ? "selected" : ""}>Master Admin</option>
+              ${roleOptionsHtml}
             </select>
           </div>
           <div class="form-field full">
@@ -2573,8 +2703,12 @@
             <input type="email" class="input" name="email" value="${esc(u.email)}" placeholder="nama@sekolah.sch.id">
           </div>
           <div class="form-field">
-            <label>Satuan Pendidikan</label>
-            <input class="input" name="sekolah" value="${esc(u.sekolah)}">
+            <label>Unit Tugas (Sekolah / Instansi)</label>
+            <input class="input" name="sekolah" value="${esc(u.sekolah)}" placeholder="cth: SMP Negeri 1 Kapuas">
+          </div>
+          <div class="form-field full">
+            <label>Wilayah / MGMP PAK SMP</label>
+            <input class="input" name="mgmpNama" value="${esc(u.mgmpNama || defaultMgmpNama)}" ${isMgmp() ? "readonly" : ""} placeholder="cth: MGMP PAK SMP Kab. Kapuas">
           </div>
           <div class="form-field full">
             <label>${isEdit ? "Kata Sandi Baru (Kosongkan jika tidak diubah)" : "Kata Sandi *"}</label>
@@ -2592,12 +2726,18 @@
       const form = document.getElementById("userForm");
       if (!form.reportValidity()) return;
       const fd = new FormData(form);
+      const selectedRole = fd.get("role");
+      const safeRole = isAdmin()
+        ? selectedRole
+        : (isEdit && u.id === currentSession.userId && u.role === "mgmp" ? "mgmp" : (selectedRole === "pengawas" ? "pengawas" : "user"));
       const payload = {
         username: fd.get("username"),
         nama: fd.get("nama"),
         email: fd.get("email"),
-        role: fd.get("role"),
+        role: safeRole,
         sekolah: fd.get("sekolah"),
+        mgmpNama: isMgmp() ? currentSession.mgmpNama : fd.get("mgmpNama"),
+        mgmpId: isMgmp() ? currentSession.mgmpId : undefined,
         password: fd.get("password")
       };
       const res = isEdit
@@ -2646,7 +2786,7 @@
   }
 
   function setLoginRole(role) {
-    selectedLoginRole = role === "admin" ? "admin" : role === "pengawas" ? "pengawas" : "user";
+    selectedLoginRole = ["admin", "mgmp", "pengawas", "user"].includes(role) ? role : "user";
     document.querySelectorAll("#loginRoleTabs .login-role-tab").forEach(tab => {
       const active = tab.dataset.loginRole === selectedLoginRole;
       tab.classList.toggle("active", active);
@@ -2657,14 +2797,17 @@
     if (submitBtn) {
       submitBtn.textContent =
         selectedLoginRole === "admin" ? "Masuk sebagai Master Admin"
+        : selectedLoginRole === "mgmp" ? "Masuk sebagai Ketua MGMP"
         : selectedLoginRole === "pengawas" ? "Masuk sebagai Pengawas"
         : "Masuk sebagai User (Guru)";
       submitBtn.classList.toggle("admin-mode", selectedLoginRole === "admin");
+      submitBtn.classList.toggle("mgmp-mode", selectedLoginRole === "mgmp");
       submitBtn.classList.toggle("pengawas-mode", selectedLoginRole === "pengawas");
     }
     if (roleHint) {
       roleHint.textContent =
-        selectedLoginRole === "admin" ? "Akses Penuh & Backup"
+        selectedLoginRole === "admin" ? "Akses Penuh & Master Template"
+        : selectedLoginRole === "mgmp" ? "Admin Lokal MGMP PAK SMP"
         : selectedLoginRole === "pengawas" ? "Hanya Baca (Read-Only)"
         : "Akses Perangkat Guru";
     }
@@ -2781,6 +2924,7 @@
 
   function enterApp(session) {
     currentSession = session;
+    activeUnitFilter = "all";
     const loginScreen = document.getElementById("loginScreen");
     const appShell = document.getElementById("appShell");
     if (loginScreen) loginScreen.style.display = "none";
@@ -2792,21 +2936,27 @@
       activeWorkspaceId = "master";
       state = loadMasterTemplate();
     } else if (session.role === "pengawas") {
-      activeWorkspaceId = "master";
-      state = loadMasterTemplate();
+      const gurus = getVisibleGurusInScope();
+      if (gurus.length > 0) {
+        activeWorkspaceId = gurus[0].id;
+        state = loadWorkspaceById(activeWorkspaceId);
+      } else {
+        activeWorkspaceId = "master";
+        state = loadMasterTemplate();
+      }
     } else {
+      // 'user' (Guru) or 'mgmp' (Ketua MGMP PAK SMP — Admin Lokal)
       activeWorkspaceId = session.userId;
       const existing = loadUserWorkspace(session.userId);
       if (existing) {
         state = existing;
       } else {
-        // Initialize cleanly from Master Template and show onboarding dialog
         state = loadMasterTemplate();
         promptFirstClone = true;
       }
     }
 
-    if (ui.page === "users" && !isAdmin()) ui.page = "dashboard";
+    if (ui.page === "users" && !canManageUsers()) ui.page = "dashboard";
     if (ui.page === "identitas" && isPengawas()) ui.page = "dashboard";
     navigate(ui.page);
 
@@ -3740,13 +3890,14 @@
   }
 
   function exportJsonBackup() {
-    if (!isAdmin()) {
-      showToast("Akses ditolak: Cadangan & Pulihkan Data hanya untuk Master Admin.");
+    if (!canAccessBackup()) {
+      showToast("Akses ditolak: Cadangan & Pulihkan Data hanya untuk Master Admin & Ketua MGMP.");
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10);
-    downloadBlob(JSON.stringify(state, null, 2), `backup-siap-pak-smp-${stamp}.json`, "application/json");
-    showToast("Backup JSON berhasil diunduh.");
+    const scopeSlug = isAdmin() ? "master" : `mgmp-${(currentSession.mgmpId || "lokal")}`;
+    downloadBlob(JSON.stringify(state, null, 2), `backup-siap-pak-smp-${scopeSlug}-${stamp}.json`, "application/json");
+    showToast(isAdmin() ? "Backup JSON Master berhasil diunduh." : "Backup JSON lokal MGMP berhasil diunduh.");
   }
 
   // ==================== EVENT BINDING ====================
@@ -4087,8 +4238,8 @@
 
     const btnRestore = document.getElementById("btnRestoreJson");
     if (btnRestore) btnRestore.onclick = () => {
-      if (!isAdmin()) {
-        showToast("Akses ditolak: Pulihkan Data hanya untuk Master Admin.");
+      if (!canAccessBackup()) {
+        showToast("Akses ditolak: Pulihkan Data hanya untuk Master Admin & Ketua MGMP.");
         return;
       }
       document.getElementById("jsonImportInput").click();
@@ -4116,7 +4267,8 @@
     const btnResetUsersDemo = document.getElementById("btnResetUsersDemo");
     if (btnResetUsersDemo) {
       btnResetUsersDemo.onclick = () => {
-        if (!confirm("Kembalikan daftar pengguna ke akun demo bawaan (admin/admin123 & guru/guru123)?")) return;
+        if (!isAdmin()) return;
+        if (!confirm("Kembalikan daftar pengguna ke akun demo bawaan (admin, mgmp, guru, pengawas)?")) return;
         window.SIAP_AUTH.resetUsersToDefault();
         currentSession = window.SIAP_AUTH.getSession();
         if (!currentSession) {
@@ -4128,17 +4280,26 @@
       };
     }
 
+    function isUserInAdminOrMgmpScope(u) {
+      if (!u) return false;
+      if (isAdmin()) return true;
+      if (isMgmp() && currentSession) {
+        return u.mgmpId === currentSession.mgmpId && (u.role === "user" || u.role === "pengawas" || u.id === currentSession.userId);
+      }
+      return false;
+    }
+
     document.querySelectorAll("[data-edit-user]").forEach(btn => {
       btn.onclick = () => {
         const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.editUser);
-        if (u) openUserModal(u);
+        if (isUserInAdminOrMgmpScope(u)) openUserModal(u);
       };
     });
 
     document.querySelectorAll("[data-toggle-user]").forEach(btn => {
       btn.onclick = () => {
         const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.toggleUser);
-        if (!u) return;
+        if (!isUserInAdminOrMgmpScope(u)) return;
         if (currentSession && currentSession.userId === u.id && u.aktif) {
           alert("Tidak dapat menonaktifkan akun yang sedang Anda gunakan.");
           return;
@@ -4152,7 +4313,7 @@
     document.querySelectorAll("[data-del-user]").forEach(btn => {
       btn.onclick = () => {
         const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.delUser);
-        if (!u) return;
+        if (!isUserInAdminOrMgmpScope(u)) return;
         if (!confirm(`Hapus akun "${u.username}" (${u.nama})?`)) return;
         const res = window.SIAP_AUTH.deleteUser(u.id);
         if (!res.ok) {
@@ -4452,8 +4613,8 @@
       const file = e.target.files[0];
       e.target.value = "";
       if (!file) return;
-      if (!isAdmin()) {
-        showToast("Akses ditolak: Pulihkan Data hanya untuk Master Admin.");
+      if (!canAccessBackup()) {
+        showToast("Akses ditolak: Pulihkan Data hanya untuk Master Admin & Ketua MGMP.");
         return;
       }
       const reader = new FileReader();
@@ -4463,8 +4624,9 @@
           if (!parsed.tpList || !parsed.elemen || !parsed.identity) {
             throw new Error("Format file tidak sesuai.");
           }
-          state = parsed;
-          saveState("Data backup berhasil dipulihkan.");
+          activeWorkspaceId = getOwnWorkspaceId();
+          state = ensureStateShape(parsed);
+          saveState(isAdmin() ? "Backup Master Template berhasil dipulihkan." : "Backup lokal MGMP berhasil dipulihkan.");
           renderCurrentPage();
         } catch (err) {
           alert("Gagal memulihkan backup: " + err.message);
@@ -4578,6 +4740,16 @@
       });
     }
 
+    const demoMgmpBtn = document.getElementById("btnFillDemoMgmp");
+    if (demoMgmpBtn) {
+      demoMgmpBtn.addEventListener("click", () => {
+        setAuthScreenMode("login");
+        setLoginRole("mgmp");
+        document.getElementById("loginUsername").value = "mgmp";
+        document.getElementById("loginPassword").value = "mgmp123";
+      });
+    }
+
     const demoPengawasBtn = document.getElementById("btnFillDemoPengawas");
     if (demoPengawasBtn) {
       demoPengawasBtn.addEventListener("click", () => {
@@ -4609,11 +4781,13 @@
         const role = document.getElementById("regRole").value;
         const email = document.getElementById("regEmail").value.trim();
         const sekolah = document.getElementById("regSekolah").value.trim();
+        const mgmpEl = document.getElementById("regMgmp");
+        const mgmpNama = mgmpEl ? mgmpEl.value.trim() : "";
         const password = document.getElementById("regPassword").value;
         const confirmPassword = document.getElementById("regConfirm").value;
 
         const res = window.SIAP_AUTH.registerUser({
-          username, nama, email, sekolah, password, confirmPassword, role
+          username, nama, email, sekolah, mgmpNama, password, confirmPassword, role
         });
         if (!res.ok) {
           errEl.textContent = res.message;
