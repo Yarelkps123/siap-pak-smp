@@ -13,23 +13,34 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2. Profil Pengguna (Terintegrasi dengan auth.users di Supabase)
+-- 2. Wilayah / MGMP PAK SMP (Admin Lokal per Wilayah)
+CREATE TABLE IF NOT EXISTS mgmp_units (
+  id TEXT PRIMARY KEY, -- cth: 'mgmp-kapuas'
+  nama TEXT NOT NULL,  -- cth: 'MGMP PAK SMP Kab. Kapuas'
+  ketua_id UUID,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 3. Profil Pengguna (Terintegrasi dengan auth.users di Supabase)
 CREATE TABLE IF NOT EXISTS profiles (
   id UUID PRIMARY KEY,
   username TEXT UNIQUE NOT NULL,
   nama_lengkap TEXT NOT NULL,
   email TEXT UNIQUE,
-  role TEXT NOT NULL CHECK (role IN ('admin', 'user', 'pengawas')) DEFAULT 'user',
-  sekolah TEXT,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'mgmp', 'user', 'pengawas')) DEFAULT 'user',
+  mgmp_id TEXT REFERENCES mgmp_units(id) ON DELETE SET NULL,
+  unit_tugas TEXT, -- Nama SMP / Sekolah tempat tugas
   foto_url TEXT,
   aktif BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 3. Ruang Kerja / Tenant per Guru (1 Master Bank + 1 Workspace per user_id)
+-- 4. Ruang Kerja / Tenant per Guru atau Ketua MGMP (1 Master Bank + 1 Workspace per owner_id)
 CREATE TABLE IF NOT EXISTS workspaces (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   owner_id UUID REFERENCES profiles(id) ON DELETE CASCADE,
+  mgmp_id TEXT REFERENCES mgmp_units(id) ON DELETE SET NULL,
+  unit_tugas TEXT,
   is_master BOOLEAN NOT NULL DEFAULT FALSE,
   cloned_from_master_at TIMESTAMPTZ,
   -- Identitas Sekolah & Kop Surat
@@ -188,16 +199,25 @@ CREATE POLICY app_settings_admin_write ON app_settings FOR ALL
   USING (EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role = 'admin'));
 
 -- Guru hanya dapat mengakses workspace miliknya sendiri (dan membaca master template untuk disalin)
--- Admin mengelola master template & melihat semua workspace; Pengawas hanya membaca (SELECT)
+-- Master Admin mengelola master template & melihat semua workspace
+-- Ketua MGMP PAK SMP mengelola workspace miliknya & meninjau guru di mgmp_id yang sama
+-- Pengawas hanya membaca (SELECT) semua guru di mgmp_id binaannya (filter per unit_tugas / nama guru)
 CREATE POLICY workspaces_select ON workspaces FOR SELECT
   USING (
     is_master = TRUE
     OR owner_id = auth.uid()
-    OR EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role IN ('admin', 'pengawas'))
+    OR EXISTS (
+      SELECT 1 FROM profiles p
+      WHERE p.id = auth.uid()
+        AND (
+          p.role = 'admin'
+          OR (p.role IN ('mgmp', 'pengawas') AND (p.mgmp_id = workspaces.mgmp_id OR p.mgmp_id IS NULL))
+        )
+    )
   );
 
 CREATE POLICY workspaces_modify ON workspaces FOR ALL
   USING (
-    (owner_id = auth.uid() AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role = 'user'))
+    (owner_id = auth.uid() AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role IN ('user', 'mgmp')))
     OR (is_master = TRUE AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role = 'admin'))
   );
