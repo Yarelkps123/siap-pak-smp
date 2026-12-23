@@ -11,6 +11,7 @@
     sekolah: "SMP NEGERI HARAPAN BANGSA",
     npsn: "10203040",
     logoAplikasi: "",
+    logoDinas: "",
     logoSekolah: "",
     alamat: "Jl. Pendidikan No. 45, Kec. Tengah, Telp. (021) 555-0192",
     tahunAjaran: "2026/2027",
@@ -815,6 +816,15 @@
     };
   }
 
+  const DEFAULT_LAYOUT = {
+    paperSize: "A4",
+    orientation: "landscape",
+    marginMm: 12,
+    fontFamily: "Calibri",
+    fontSizePt: 9.5,
+    kopLogoMode: "dinas-sekolah"
+  };
+
   function buildDefaultState() {
     const kktpMap = {};
     DEFAULT_TP_LIST.forEach(tp => {
@@ -833,7 +843,9 @@
     });
 
     return {
-      version: 1,
+      version: 2,
+      meta: { source: "master", clonedAt: null, updatedAt: new Date().toISOString().slice(0, 10) },
+      layout: { ...DEFAULT_LAYOUT },
       identity: { ...DEFAULT_IDENTITY },
       cpUmum: { ...CP_UMUM_FASE_D },
       elemen: JSON.parse(JSON.stringify(ELEMEN)),
@@ -847,6 +859,7 @@
   window.SIPAK_DATA = {
     PROSEM_MONTHS,
     DEFAULT_IDENTITY,
+    DEFAULT_LAYOUT,
     buildDefaultState,
     buildDefaultKktpForTp,
     createDefaultWeekStatus,
