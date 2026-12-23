@@ -2996,7 +2996,70 @@ body.pengawas-mode.pengawas-blurred .pengawas-shield {
   flex-shrink: 0;
 }
 
+.login-role-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.login-role-tabs-4 .login-role-tab {
+  font-size: 11.2px;
+  padding: 8px 4px;
+  gap: 4px;
+}
+
+.login-role-tab[data-login-role="mgmp"].active {
+  background: linear-gradient(135deg, #6C3B6E 0%, #562B58 100%);
+  box-shadow: 0 2px 8px rgba(108, 59, 110, 0.32);
+}
+
+.login-submit.mgmp-mode {
+  background: linear-gradient(135deg, #6C3B6E 0%, #562B58 100%);
+  border-color: #562B58;
+}
+.login-submit.mgmp-mode:hover {
+  background: #472149;
+  border-color: #472149;
+}
+
+.login-demo-grid-4 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.login-demo-grid-4 .login-demo-btn {
+  padding: 7px 9px;
+}
+
+.login-demo-btn.login-demo-mgmp:hover {
+  border-color: #6C3B6E;
+  background: #F5EDF6;
+}
+
+.sidebar-role-pill.is-mgmp {
+  background: rgba(164, 108, 168, 0.42);
+  color: #F7E8F8;
+  border-color: rgba(206, 161, 210, 0.55);
+}
+
+.badge-mgmp {
+  background: #F5EDF6;
+  color: #6C3B6E;
+}
+
+.workspace-bar.is-mgmp {
+  background: linear-gradient(90deg, #F5EDF6 0%, #FBF8FC 100%);
+  border-bottom-color: #DFC8E1;
+  color: #4B234D;
+}
+
+.workspace-bar.is-mgmp .workspace-pill {
+  background: #6C3B6E;
+}
+
 @media (max-width: 860px) {
   .workspace-bar { padding: 8px 14px; }
   .dual-logo-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 520px) {
+  .login-role-tabs-4 { grid-template-columns: repeat(2, 1fr); }
+  .login-demo-grid-4 { grid-template-columns: 1fr; }
 }
