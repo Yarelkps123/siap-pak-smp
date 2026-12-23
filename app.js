@@ -234,24 +234,20 @@
     return (parts[0][0] + parts[1][0]).toUpperCase();
   }
 
-  function isValidNpsn(npsn) {
-    return /^\d{8}$/.test(String(npsn || "").trim());
-  }
-
   function isSafeImgSrc(src) {
     const s = String(src || "").trim();
     return /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,/i.test(s) || /^https?:\/\//i.test(s);
   }
 
   function syncBrandLogos() {
-    const logo = state.identity && state.identity.logoSekolah;
+    const logo = state.identity && state.identity.logoAplikasi;
     const validLogo = logo && isSafeImgSrc(logo) ? logo : "";
     ["sbBrandMark", "loginBrandMark"].forEach(id => {
       const el = document.getElementById(id);
       if (!el) return;
       if (validLogo) {
         el.classList.add("has-logo");
-        el.innerHTML = `<img class="brand-logo-img" src="${esc(validLogo)}" alt="Logo Sekolah">`;
+        el.innerHTML = `<img class="brand-logo-img" src="${esc(validLogo)}" alt="Logo Aplikasi">`;
       } else {
         el.classList.remove("has-logo");
         el.innerHTML = DEFAULT_BRAND_SVG;
@@ -1580,51 +1576,57 @@
         </div>
 
         <div style="display:flex;flex-direction:column;gap:20px;">
-          <!-- Logo Aplikasi & Logo Sekolah (NPSN Kemendikdasmen) -->
+          ${isAdmin() ? `
+          <!-- Logo Aplikasi (Khusus Master Admin) -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h3 class="card-title">Logo Aplikasi &amp; Logo Sekolah</h3>
-                <div class="card-subtitle">Dapat diubah oleh User (Guru) &amp; Master Admin sesuai NPSN Kemendikdasmen</div>
+                <h3 class="card-title">Logo Aplikasi</h3>
+                <div class="card-subtitle">Khusus Master Admin • Tampil di sidebar &amp; halaman login</div>
               </div>
-              <span class="npsn-badge ${isValidNpsn(id.npsn) ? "valid" : "invalid"}">
-                ${isValidNpsn(id.npsn) ? `✓ NPSN ${esc(id.npsn)}` : "⚠ NPSN 8 digit"}
-              </span>
+              <span class="badge badge-gold">Admin</span>
+            </div>
+            <div class="card-body">
+              <div class="media-upload-box">
+                <div class="logo-preview-frame ${id.logoAplikasi && isSafeImgSrc(id.logoAplikasi) ? "has-img" : ""}">
+                  ${id.logoAplikasi && isSafeImgSrc(id.logoAplikasi)
+                    ? `<img src="${esc(id.logoAplikasi)}" alt="Logo Aplikasi">`
+                    : `<div style="color:var(--gold);transform:scale(1.3);">${DEFAULT_BRAND_SVG}</div>`}
+                </div>
+                <div class="media-upload-actions">
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-sm btn-primary" id="btnUploadAppLogo">Upload Logo Aplikasi</button>
+                    ${id.logoAplikasi ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetAppLogo">Logo Bawaan</button>` : ""}
+                  </div>
+                  <div class="form-hint">Format PNG/JPG/WEBP/SVG. Hanya Master Admin yang dapat mengubah logo aplikasi.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          ` : ""}
+
+          <!-- Logo Sekolah (User/Guru & Master Admin) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Logo Sekolah</h3>
+                <div class="card-subtitle">Dapat diubah oleh User (Guru) &amp; Master Admin • Tampil di Kop Surat PDF &amp; Word</div>
+              </div>
             </div>
             <div class="card-body">
               <div class="media-upload-box">
                 <div class="logo-preview-frame ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? "has-img" : ""}">
                   ${id.logoSekolah && isSafeImgSrc(id.logoSekolah)
                     ? `<img src="${esc(id.logoSekolah)}" alt="Logo Sekolah">`
-                    : `<div style="color:var(--gold);transform:scale(1.3);">${DEFAULT_BRAND_SVG}</div>`}
+                    : `<div style="color:var(--primary);opacity:0.45;transform:scale(1.3);">${DEFAULT_BRAND_SVG}</div>`}
                 </div>
                 <div class="media-upload-actions">
                   <div style="display:flex;gap:8px;flex-wrap:wrap;">
                     <button type="button" class="btn btn-sm btn-primary" id="btnUploadSchoolLogo">Upload Logo Sekolah</button>
-                    ${id.logoSekolah ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetSchoolLogo">Logo Bawaan</button>` : ""}
+                    ${id.logoSekolah ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetSchoolLogo">Hapus Logo</button>` : ""}
                   </div>
-                  <div class="form-hint">Format PNG/JPG/WEBP/SVG. Otomatis tampil di sidebar, halaman login, kop surat PDF &amp; Word.</div>
+                  <div class="form-hint">Format PNG/JPG/WEBP/SVG. Otomatis tampil pada Kop Surat dokumen cetak PDF &amp; Word.</div>
                 </div>
-              </div>
-
-              <div class="form-field" style="margin-top:12px;">
-                <label>Atau tempel URL Logo Sekolah (Opsional)</label>
-                <div style="display:flex;gap:8px;">
-                  <input class="input" style="flex:1;" id="logoUrlInput" placeholder="https://contoh.sch.id/logo-sekolah.png" value="${id.logoSekolah && /^https?:\/\//i.test(id.logoSekolah) ? esc(id.logoSekolah) : ""}">
-                  <button type="button" class="btn btn-sm" id="btnSaveLogoUrl">Terapkan</button>
-                </div>
-              </div>
-
-              <div class="npsn-lookup-row">
-                <a class="btn btn-sm" href="${isValidNpsn(id.npsn) ? `https://referensi.data.kemdikbud.go.id/pendidikan/npsn/${encodeURIComponent(String(id.npsn).trim())}` : `https://referensi.data.kemdikbud.go.id/`}" target="_blank" rel="noopener noreferrer">
-                  Cek NPSN di Kemendikdasmen ↗
-                </a>
-                <a class="btn btn-sm" href="https://sekolah.data.kemdikbud.go.id/" target="_blank" rel="noopener noreferrer">
-                  Data Sekolah Kita ↗
-                </a>
-              </div>
-              <div class="form-hint" style="margin-top:6px;">
-                Kemendikdasmen tidak menyediakan API publik otomatis untuk mengunduh file gambar logo. Gunakan tombol di atas untuk memverifikasi data sekolah berdasarkan NPSN, lalu unggah logo resmi sekolah Anda.
               </div>
             </div>
           </div>
@@ -3509,10 +3511,36 @@
       };
     }
 
-    // Logo Aplikasi / Sekolah & Foto Pengguna (accessible to both User & Master Admin)
+    // Logo Aplikasi (khusus Master Admin) & Logo Sekolah (User/Guru & Master Admin)
+    const btnUpAppLogo = document.getElementById("btnUploadAppLogo");
+    if (btnUpAppLogo) {
+      btnUpAppLogo.onclick = () => {
+        if (!isAdmin()) {
+          showToast("Hanya Master Admin yang dapat mengubah logo aplikasi.");
+          return;
+        }
+        const inp = document.getElementById("appLogoInput");
+        if (inp) { inp.value = ""; inp.click(); }
+      };
+    }
+    const btnResetAppLogo = document.getElementById("btnResetAppLogo");
+    if (btnResetAppLogo) {
+      btnResetAppLogo.onclick = () => {
+        if (!isAdmin()) {
+          showToast("Hanya Master Admin yang dapat mengubah logo aplikasi.");
+          return;
+        }
+        if (!confirm("Kembalikan logo aplikasi ke logo bawaan SIAP-PAK-SMP?")) return;
+        state.identity.logoAplikasi = "";
+        saveState("Logo aplikasi dikembalikan ke bawaan.");
+        renderCurrentPage();
+      };
+    }
+
     const btnUpLogo = document.getElementById("btnUploadSchoolLogo");
     if (btnUpLogo) {
       btnUpLogo.onclick = () => {
+        if (blockIfPengawas("upload logo sekolah")) return;
         const inp = document.getElementById("schoolLogoInput");
         if (inp) { inp.value = ""; inp.click(); }
       };
@@ -3520,26 +3548,10 @@
     const btnResetLogo = document.getElementById("btnResetSchoolLogo");
     if (btnResetLogo) {
       btnResetLogo.onclick = () => {
-        if (!confirm("Kembalikan logo aplikasi ke logo bawaan SIAP-PAK-SMP?")) return;
+        if (blockIfPengawas("hapus logo sekolah")) return;
+        if (!confirm("Hapus logo sekolah dari Kop Surat?")) return;
         state.identity.logoSekolah = "";
-        saveState("Logo aplikasi dikembalikan ke bawaan.");
-        renderCurrentPage();
-      };
-    }
-    const btnSaveLogoUrl = document.getElementById("btnSaveLogoUrl");
-    if (btnSaveLogoUrl) {
-      btnSaveLogoUrl.onclick = () => {
-        const val = (document.getElementById("logoUrlInput").value || "").trim();
-        if (!val) {
-          alert("Masukkan URL gambar logo sekolah terlebih dahulu.");
-          return;
-        }
-        if (!/^https?:\/\//i.test(val)) {
-          alert("URL logo harus diawali http:// atau https://");
-          return;
-        }
-        state.identity.logoSekolah = val;
-        saveState("Logo sekolah dari URL berhasil diterapkan.");
+        saveState("Logo sekolah berhasil dihapus.");
         renderCurrentPage();
       };
     }
@@ -3807,20 +3819,45 @@
       exportJsonBackup();
     });
 
-    // School Logo file upload handler (both User & Master Admin)
+    // App Logo file upload handler (Master Admin ONLY)
+    const appLogoInput = document.getElementById("appLogoInput");
+    if (appLogoInput) {
+      appLogoInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        e.target.value = "";
+        if (!file) return;
+        if (!isAdmin()) {
+          showToast("Hanya Master Admin yang dapat mengubah logo aplikasi.");
+          return;
+        }
+        resizeImageFile(
+          file,
+          256,
+          false,
+          (dataUrl) => {
+            state.identity.logoAplikasi = dataUrl;
+            saveState("Logo aplikasi berhasil diperbarui.");
+            renderCurrentPage();
+          },
+          (errMsg) => alert(errMsg)
+        );
+      });
+    }
+
+    // School Logo file upload handler (User/Guru & Master Admin)
     const logoInput = document.getElementById("schoolLogoInput");
     if (logoInput) {
       logoInput.addEventListener("change", (e) => {
         const file = e.target.files[0];
-        if (!file || blockIfPengawas("upload logo")) return;
         e.target.value = "";
+        if (!file || blockIfPengawas("upload logo sekolah")) return;
         resizeImageFile(
           file,
           256,
           false,
           (dataUrl) => {
             state.identity.logoSekolah = dataUrl;
-            saveState("Logo aplikasi & sekolah berhasil diperbarui.");
+            saveState("Logo sekolah berhasil diperbarui.");
             renderCurrentPage();
           },
           (errMsg) => alert(errMsg)
