@@ -7,8 +7,10 @@
    ============================================================ */
 
 (function () {
-  const STORAGE_KEY = "siap_pak_smp_state_v1";
-  const LEGACY_STORAGE_KEY = "sipak_smp_state_v1";
+  const APP_CONFIG_KEY = "siap_pak_smp_app_config_v1";
+  const MASTER_KEY = "siap_pak_smp_master_v1";
+  const WS_PREFIX = "siap_pak_smp_ws_";
+  const LEGACY_KEYS = ["siap_pak_smp_state_v1", "sipak_smp_state_v1"];
 
   const PAGE_META = {
     dashboard: { title: "Beranda", crumb: "SIAP-PAK-SMP • Administrasi PAK & Budi Pekerti • Fase D (Kelas VII, VIII, IX)" },
@@ -19,8 +21,8 @@
     modul:     { title: "Modul Ajar (Pembelajaran Mendalam)", crumb: "Format Terbaru Kemendikdasmen • 8 DPL • Memahami, Mengaplikasi, Merefleksi" },
     prota:     { title: "Program Tahunan (Prota)", crumb: "Pemetaan Otomatis Tujuan Pembelajaran & Alokasi Waktu Tahunan" },
     prosem:    { title: "Program Semester (Prosem)", crumb: "Matriks Distribusi Pekan Efektif & JP per Semester" },
-    users:     { title: "Kelola Pengguna", crumb: "Panel Master Admin • Akun User (Guru) & Master Admin" },
-    identitas: { title: "Identitas Sekolah & Backup", crumb: "Kop Surat, Tanda Tangan Dokumen, dan Cadangan Data" }
+    users:     { title: "Kelola Pengguna", crumb: "Panel Master Admin • Multi-Tenant Guru, Pengawas & Master Admin" },
+    identitas: { title: "Identitas Sekolah & Tampilan", crumb: "Kop Surat, Logo Dinas/Sekolah, Foto Pengguna & Layout Cetak" }
   };
 
   const GRADE_ROMAN = { 7: "VII", 8: "VIII", 9: "IX" };
@@ -52,8 +54,10 @@
     prosemShowCalendar: false
   };
 
-  let state = loadState();
+  let appConfig = loadAppConfig();
+  let state = loadMasterTemplate();
   let currentSession = null;
+  let activeWorkspaceId = "master"; // 'master' | <userId>
   let selectedLoginRole = "user";
   let authScreenMode = "login"; // 'login' | 'register'
 
@@ -65,8 +69,11 @@
     return !!(currentSession && currentSession.role === "pengawas");
   }
 
-  function canEdit() {
-    return !!(currentSession && !isPengawas());
+  function isViewingOtherTenant() {
+    if (!currentSession) return false;
+    if (isPengawas()) return true;
+    if (isAdmin() && activeWorkspaceId !== "master") return true;
+    return false;
   }
 
   function blockIfPengawas(actionLabel) {
@@ -74,32 +81,179 @@
       showToast(`Akses ditolak: Akun Pengawas hanya dapat membaca (${actionLabel || "tidak diizinkan"}).`);
       return true;
     }
+    if (isAdmin() && activeWorkspaceId !== "master") {
+      showToast("Anda sedang meninjau ruang kerja guru (Baca Saja). Kembali ke Master Template untuk mengedit.");
+      return true;
+    }
     return false;
   }
 
-  // ==================== STORAGE ====================
-  function loadState() {
+  // ==================== MULTI-TENANT STORAGE ENGINE ====================
+  function ensureStateShape(obj) {
+    if (!obj) return window.SIPAK_DATA.buildDefaultState();
+    if (!obj.layout) obj.layout = { ...window.SIPAK_DATA.DEFAULT_LAYOUT };
+    if (!obj.identity) obj.identity = { ...window.SIPAK_DATA.DEFAULT_IDENTITY };
+    if (obj.identity.logoDinas === undefined) obj.identity.logoDinas = "";
+    if (obj.identity.logoSekolah === undefined) obj.identity.logoSekolah = "";
+    if (!obj.meta) obj.meta = { source: "master", clonedAt: null, updatedAt: new Date().toISOString().slice(0, 10) };
+    return obj;
+  }
+
+  function loadAppConfig() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+      const raw = localStorage.getItem(APP_CONFIG_KEY);
+      if (raw) return JSON.parse(raw);
+      // Migrate existing logoAplikasi from legacy key if present
+      for (const lk of LEGACY_KEYS) {
+        const lRaw = localStorage.getItem(lk);
+        if (lRaw) {
+          const parsed = JSON.parse(lRaw);
+          if (parsed && parsed.identity && parsed.identity.logoAplikasi) {
+            const cfg = { logoAplikasi: parsed.identity.logoAplikasi };
+            localStorage.setItem(APP_CONFIG_KEY, JSON.stringify(cfg));
+            return cfg;
+          }
+        }
+      }
+    } catch (e) {}
+    return { logoAplikasi: "" };
+  }
+
+  function saveAppConfig(toastMsg) {
+    try {
+      localStorage.setItem(APP_CONFIG_KEY, JSON.stringify(appConfig));
+    } catch (e) {
+      console.warn("Gagal menyimpan konfigurasi aplikasi:", e);
+    }
+    syncBrandLogos();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function loadMasterTemplate() {
+    try {
+      const raw = localStorage.getItem(MASTER_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.tpList && parsed.elemen && parsed.identity) {
-          return parsed;
+          return ensureStateShape(parsed);
+        }
+      }
+      // Migrate legacy single-tenant data into Master Bank once
+      for (const lk of LEGACY_KEYS) {
+        const lRaw = localStorage.getItem(lk);
+        if (lRaw) {
+          const parsed = JSON.parse(lRaw);
+          if (parsed && parsed.tpList && parsed.elemen && parsed.identity) {
+            const shaped = ensureStateShape(parsed);
+            shaped.meta = { source: "master", clonedAt: null, updatedAt: new Date().toISOString().slice(0, 10) };
+            localStorage.setItem(MASTER_KEY, JSON.stringify(shaped));
+            return shaped;
+          }
         }
       }
     } catch (e) {
-      console.warn("Gagal memuat state:", e);
+      console.warn("Gagal memuat Master Template:", e);
     }
-    return window.SIPAK_DATA.buildDefaultState();
+    const def = window.SIPAK_DATA.buildDefaultState();
+    try { localStorage.setItem(MASTER_KEY, JSON.stringify(def)); } catch (e) {}
+    return def;
+  }
+
+  function hasUserWorkspace(userId) {
+    return !!localStorage.getItem(WS_PREFIX + userId);
+  }
+
+  function loadUserWorkspace(userId) {
+    try {
+      const raw = localStorage.getItem(WS_PREFIX + userId);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.tpList && parsed.elemen && parsed.identity) {
+          return ensureStateShape(parsed);
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function cloneMasterToWorkspace(user, preserveProfile = false) {
+    const master = loadMasterTemplate();
+    const cloned = JSON.parse(JSON.stringify(master));
+    const existing = preserveProfile ? loadUserWorkspace(user.id || user.userId) : null;
+    if (existing && existing.identity) {
+      cloned.identity = { ...existing.identity };
+      cloned.layout = existing.layout ? { ...existing.layout } : { ...window.SIPAK_DATA.DEFAULT_LAYOUT };
+    } else {
+      cloned.identity.namaGuru = user.nama || cloned.identity.namaGuru;
+      cloned.identity.sekolah = user.sekolah || cloned.identity.sekolah;
+    }
+    cloned.meta = {
+      source: "cloned-master",
+      ownerId: user.id || user.userId,
+      ownerName: user.nama || "",
+      clonedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: new Date().toISOString().slice(0, 10)
+    };
+    const key = WS_PREFIX + (user.id || user.userId);
+    localStorage.setItem(key, JSON.stringify(cloned));
+    return cloned;
+  }
+
+  function createBlankWorkspace(user) {
+    const master = loadMasterTemplate();
+    const blank = {
+      version: 2,
+      meta: {
+        source: "blank",
+        ownerId: user.id || user.userId,
+        ownerName: user.nama || "",
+        clonedAt: null,
+        updatedAt: new Date().toISOString().slice(0, 10)
+      },
+      layout: { ...window.SIPAK_DATA.DEFAULT_LAYOUT },
+      identity: {
+        ...window.SIPAK_DATA.DEFAULT_IDENTITY,
+        sekolah: user.sekolah || "Nama SMP Anda",
+        namaGuru: user.nama || "Nama Guru PAK",
+        logoAplikasi: "",
+        logoDinas: "",
+        logoSekolah: ""
+      },
+      cpUmum: JSON.parse(JSON.stringify(master.cpUmum)),
+      elemen: JSON.parse(JSON.stringify(master.elemen)),
+      tpList: [],
+      kktp: {},
+      modulAjar: {},
+      prosemWeeks: {},
+      prosemSchedule: {}
+    };
+    [7, 8, 9].forEach(g => [1, 2].forEach(s => {
+      blank.prosemWeeks[`${g}-${s}`] = window.SIPAK_DATA.createDefaultWeekStatus(g, s);
+      blank.prosemSchedule[`${g}-${s}`] = {};
+    }));
+    localStorage.setItem(WS_PREFIX + (user.id || user.userId), JSON.stringify(blank));
+    return blank;
+  }
+
+  function loadWorkspaceById(wsId) {
+    if (wsId === "master") return loadMasterTemplate();
+    return loadUserWorkspace(wsId) || loadMasterTemplate();
   }
 
   function saveState(toastMsg) {
     if (isPengawas()) return;
+    if (isAdmin() && activeWorkspaceId !== "master") return;
+    if (!state.meta) state.meta = {};
+    state.meta.updatedAt = new Date().toISOString().slice(0, 10);
+    const key = (isAdmin() && activeWorkspaceId === "master")
+      ? MASTER_KEY
+      : (WS_PREFIX + (currentSession ? currentSession.userId : "default"));
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(key, JSON.stringify(state));
     } catch (e) {
-      console.warn("Gagal menyimpan state:", e);
+      console.warn("Gagal menyimpan workspace:", e);
     }
+    if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
     updateSidebarSummary();
     if (toastMsg) showToast(toastMsg);
   }
@@ -240,7 +394,7 @@
   }
 
   function syncBrandLogos() {
-    const logo = state.identity && state.identity.logoAplikasi;
+    const logo = appConfig && appConfig.logoAplikasi;
     const validLogo = logo && isSafeImgSrc(logo) ? logo : "";
     ["sbBrandMark", "loginBrandMark"].forEach(id => {
       const el = document.getElementById(id);
@@ -352,10 +506,137 @@
     }
   }
 
+  function renderWorkspaceBar() {
+    const bar = document.getElementById("workspaceBar");
+    if (!bar || !currentSession) return;
+    bar.style.display = "flex";
+    bar.classList.remove("is-master", "is-pengawas");
+
+    const allGuru = (window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : []).filter(u => u.role === "user");
+    const guruOptions = allGuru.map(g => {
+      const exists = hasUserWorkspace(g.id);
+      return `<option value="${esc(g.id)}" ${activeWorkspaceId === g.id ? "selected" : ""}>Ruang Guru: ${esc(g.nama)} (${exists ? "Aktif" : "Belum salin"})</option>`;
+    }).join("");
+
+    if (isAdmin()) {
+      const isMaster = activeWorkspaceId === "master";
+      bar.classList.toggle("is-master", isMaster);
+      bar.innerHTML = `
+        <div class="workspace-bar-left">
+          <span class="workspace-pill">${isMaster ? "Master Template" : "Tinjau Guru (Baca)"}</span>
+          <span>${isMaster
+            ? "Perubahan di sini hanya memperbarui <strong>Master Bank</strong> dan <strong>tidak menimpa</strong> draf guru yang sudah diedit."
+            : "Anda sedang meninjau ruang kerja guru dalam mode <strong>Baca Saja</strong>."
+          }</span>
+        </div>
+        <div class="workspace-bar-right">
+          <select class="workspace-select" id="wsSwitcherSelect" aria-label="Pilih Ruang Kerja">
+            <option value="master" ${isMaster ? "selected" : ""}>Master Template (Bank Baku)</option>
+            ${guruOptions}
+          </select>
+        </div>
+      `;
+    } else if (isPengawas()) {
+      bar.classList.add("is-pengawas");
+      bar.innerHTML = `
+        <div class="workspace-bar-left">
+          <span class="workspace-pill">Pengawas • Baca Saja</span>
+          <span>Menampilkan perangkat ajar secara <strong>read-only</strong> (tanpa download, salin, edit, upload).</span>
+        </div>
+        <div class="workspace-bar-right">
+          <select class="workspace-select" id="wsSwitcherSelect" aria-label="Pilih Ruang Kerja untuk Ditinjau">
+            <option value="master" ${activeWorkspaceId === "master" ? "selected" : ""}>Master Template (Standar Nasional)</option>
+            ${guruOptions}
+          </select>
+        </div>
+      `;
+    } else {
+      const clonedAt = state.meta && state.meta.clonedAt;
+      bar.innerHTML = `
+        <div class="workspace-bar-left">
+          <span class="workspace-pill">Ruang Kerja Pribadi</span>
+          <span>Akun: <strong>${esc(currentSession.nama)}</strong> • Data terisolasi khusus sekolah Anda${clonedAt ? ` • Disalin dari Master (${esc(clonedAt)})` : ""}.</span>
+        </div>
+        <div class="workspace-bar-right">
+          <button type="button" class="btn btn-sm" id="btnCloneFromMasterBar">↻ Salin dari Master Template</button>
+        </div>
+      `;
+    }
+
+    const sel = document.getElementById("wsSwitcherSelect");
+    if (sel) {
+      sel.onchange = () => {
+        activeWorkspaceId = sel.value;
+        state = loadWorkspaceById(activeWorkspaceId);
+        ui.modulTpId = null;
+        if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
+        renderCurrentPage();
+      };
+    }
+
+    const btnClone = document.getElementById("btnCloneFromMasterBar");
+    if (btnClone) btnClone.onclick = openCloneMasterModal;
+  }
+
+  function openCloneMasterModal(isFirstLogin = false) {
+    openModal(
+      isFirstLogin ? "Selamat Datang! Siapkan Ruang Kerja Guru" : "Salin dari Master Template",
+      `
+        <div style="line-height:1.6;color:var(--ink-secondary);font-size:13.2px;">
+          <p style="margin-top:0;">Setiap Guru PAK memiliki <strong>ruang kerja pribadi terisolasi</strong> (<code>user_id</code>). Perubahan Anda <strong>tidak mengganggu</strong> guru lain maupun Master Template.</p>
+          <div class="callout callout-navy" style="margin:12px 0;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <div><strong>Master Template</strong> berisi perangkat ajar standar Kurikulum Merdeka Fase D (CP BSKAP 032/2024, 42 TP/ATP, KKTP, Modul Ajar Pembelajaran Mendalam, Prota, &amp; Prosem).</div>
+          </div>
+          ${!isFirstLogin ? `
+            <label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--border-strong);border-radius:8px;background:#FAF9F5;cursor:pointer;margin-top:10px;">
+              <input type="checkbox" id="chkKeepSchoolProfile" checked>
+              <span><strong>Pertahankan Profil Sekolah, Logo &amp; Layout Cetak</strong> saya saat menyalin ulang isi CP/TP/ATP/KKTP/Prota/Prosem dari Master.</span>
+            </label>
+          ` : ""}
+        </div>
+      `,
+      isFirstLogin ? `
+        <button class="btn" id="btnStartBlankWs">Mulai Ruang Kosong</button>
+        <button class="btn btn-primary" id="btnConfirmCloneMaster">Salin dari Master Template</button>
+      ` : `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="btnConfirmCloneMaster">Salin Ulang dari Master</button>
+      `
+    );
+
+    const cancelBtn = document.getElementById("modalCancel");
+    if (cancelBtn) cancelBtn.onclick = closeModal;
+
+    const blankBtn = document.getElementById("btnStartBlankWs");
+    if (blankBtn) {
+      blankBtn.onclick = () => {
+        state = createBlankWorkspace(currentSession);
+        activeWorkspaceId = currentSession.userId;
+        closeModal();
+        showToast("Ruang kerja kosong berhasil dibuat.");
+        navigate("identitas");
+      };
+    }
+
+    document.getElementById("btnConfirmCloneMaster").onclick = () => {
+      const keepEl = document.getElementById("chkKeepSchoolProfile");
+      const keep = !isFirstLogin && keepEl ? keepEl.checked : false;
+      state = cloneMasterToWorkspace(currentSession, keep);
+      activeWorkspaceId = currentSession.userId;
+      if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
+      closeModal();
+      showToast("Master Template berhasil disalin ke ruang kerja pribadi Anda!");
+      renderCurrentPage();
+    };
+  }
+
   function updateSidebarSummary() {
     const id = state.identity;
     syncBrandLogos();
     applyRoleUiState();
+    renderWorkspaceBar();
+    if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
     const rolePill = document.getElementById("sbRolePill");
     if (rolePill) {
       const admin = isAdmin();
@@ -378,20 +659,30 @@
   }
 
   // ==================== PRINT KOP SURAT & SIGNATURE ====================
+  function renderKopInnerHtml() {
+    const id = state.identity;
+    const cfg = window.SIAP_EXPORT ? window.SIAP_EXPORT.getLayoutConfig(state) : { kopLogoMode: "dinas-sekolah" };
+    const showDinas = cfg.kopLogoMode === "dinas-sekolah" && id.logoDinas && isSafeImgSrc(id.logoDinas);
+    const showSekolah = (cfg.kopLogoMode === "dinas-sekolah" || cfg.kopLogoMode === "sekolah") && id.logoSekolah && isSafeImgSrc(id.logoSekolah);
+    return `
+      <div class="${(showDinas || showSekolah) ? "kop-dual-logo" : ""}">
+        ${showDinas ? `<img class="kop-logo-img" src="${esc(id.logoDinas)}" alt="Logo Dinas">` : (showSekolah ? `<div style="width:56px;flex-shrink:0;"></div>` : "")}
+        <div class="kop-text">
+          <div class="kop-instansi">${esc(id.instansi)}</div>
+          <div class="kop-instansi">${esc(id.dinas)}</div>
+          <div class="kop-sekolah">${esc(id.sekolah)}</div>
+          <div class="kop-alamat">${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</div>
+        </div>
+        ${showSekolah ? `<img class="kop-logo-img" src="${esc(id.logoSekolah)}" alt="Logo Sekolah">` : (showDinas ? `<div style="width:56px;flex-shrink:0;"></div>` : "")}
+      </div>
+    `;
+  }
+
   function renderPrintHeader(docTitle, subtitle) {
     const id = state.identity;
-    const hasLogo = id.logoSekolah && isSafeImgSrc(id.logoSekolah);
     return `
       <div class="print-only kop-surat">
-        <div class="${hasLogo ? "kop-with-logo" : ""}">
-          ${hasLogo ? `<img class="kop-logo-img" src="${esc(id.logoSekolah)}" alt="Logo Sekolah">` : ""}
-          <div class="kop-text">
-            <div class="kop-instansi">${esc(id.instansi)}</div>
-            <div class="kop-instansi">${esc(id.dinas)}</div>
-            <div class="kop-sekolah">${esc(id.sekolah)}</div>
-            <div class="kop-alamat">${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</div>
-          </div>
-        </div>
+        ${renderKopInnerHtml()}
       </div>
       <div class="print-only doc-title-print">
         <h2>${esc(docTitle)}</h2>
@@ -1588,15 +1879,15 @@
             </div>
             <div class="card-body">
               <div class="media-upload-box">
-                <div class="logo-preview-frame ${id.logoAplikasi && isSafeImgSrc(id.logoAplikasi) ? "has-img" : ""}">
-                  ${id.logoAplikasi && isSafeImgSrc(id.logoAplikasi)
-                    ? `<img src="${esc(id.logoAplikasi)}" alt="Logo Aplikasi">`
+                <div class="logo-preview-frame ${appConfig.logoAplikasi && isSafeImgSrc(appConfig.logoAplikasi) ? "has-img" : ""}">
+                  ${appConfig.logoAplikasi && isSafeImgSrc(appConfig.logoAplikasi)
+                    ? `<img src="${esc(appConfig.logoAplikasi)}" alt="Logo Aplikasi">`
                     : `<div style="color:var(--gold);transform:scale(1.3);">${DEFAULT_BRAND_SVG}</div>`}
                 </div>
                 <div class="media-upload-actions">
                   <div style="display:flex;gap:8px;flex-wrap:wrap;">
                     <button type="button" class="btn btn-sm btn-primary" id="btnUploadAppLogo">Upload Logo Aplikasi</button>
-                    ${id.logoAplikasi ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetAppLogo">Logo Bawaan</button>` : ""}
+                    ${appConfig.logoAplikasi ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetAppLogo">Logo Bawaan</button>` : ""}
                   </div>
                   <div class="form-hint">Format PNG/JPG/WEBP/SVG. Hanya Master Admin yang dapat mengubah logo aplikasi.</div>
                 </div>
@@ -1605,29 +1896,59 @@
           </div>
           ` : ""}
 
-          <!-- Logo Sekolah (User/Guru & Master Admin) -->
+          <!-- Logo Dinas & Logo Sekolah (User/Guru & Master Admin) -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h3 class="card-title">Logo Sekolah</h3>
-                <div class="card-subtitle">Dapat diubah oleh User (Guru) &amp; Master Admin • Tampil di Kop Surat PDF &amp; Word</div>
+                <h3 class="card-title">Logo Dinas Pendidikan &amp; Logo Sekolah</h3>
+                <div class="card-subtitle">Otomatis tampil pada Kop Surat cetak PDF &amp; Word (.docx)</div>
               </div>
             </div>
             <div class="card-body">
-              <div class="media-upload-box">
-                <div class="logo-preview-frame ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? "has-img" : ""}">
-                  ${id.logoSekolah && isSafeImgSrc(id.logoSekolah)
-                    ? `<img src="${esc(id.logoSekolah)}" alt="Logo Sekolah">`
-                    : `<div style="color:var(--primary);opacity:0.45;transform:scale(1.3);">${DEFAULT_BRAND_SVG}</div>`}
-                </div>
-                <div class="media-upload-actions">
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <button type="button" class="btn btn-sm btn-primary" id="btnUploadSchoolLogo">Upload Logo Sekolah</button>
-                    ${id.logoSekolah ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetSchoolLogo">Hapus Logo</button>` : ""}
+              <div class="dual-logo-grid">
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:var(--primary-dark);margin-bottom:8px;">Logo Dinas Pendidikan (Kiri)</div>
+                  <div class="media-upload-box" style="gap:10px;">
+                    <div class="logo-preview-frame ${id.logoDinas && isSafeImgSrc(id.logoDinas) ? "has-img" : ""}" style="width:68px;height:68px;">
+                      ${id.logoDinas && isSafeImgSrc(id.logoDinas)
+                        ? `<img src="${esc(id.logoDinas)}" alt="Logo Dinas">`
+                        : `<div style="color:var(--ink-muted);font-size:10px;text-align:center;">Belum ada</div>`}
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      <button type="button" class="btn btn-sm btn-primary" id="btnUploadDinasLogo">Upload Logo Dinas</button>
+                      ${id.logoDinas ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetDinasLogo">Hapus</button>` : ""}
+                    </div>
                   </div>
-                  <div class="form-hint">Format PNG/JPG/WEBP/SVG. Otomatis tampil pada Kop Surat dokumen cetak PDF &amp; Word.</div>
+                </div>
+                <div>
+                  <div style="font-size:12px;font-weight:700;color:var(--primary-dark);margin-bottom:8px;">Logo Sekolah (Kanan)</div>
+                  <div class="media-upload-box" style="gap:10px;">
+                    <div class="logo-preview-frame ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? "has-img" : ""}" style="width:68px;height:68px;">
+                      ${id.logoSekolah && isSafeImgSrc(id.logoSekolah)
+                        ? `<img src="${esc(id.logoSekolah)}" alt="Logo Sekolah">`
+                        : `<div style="color:var(--ink-muted);font-size:10px;text-align:center;">Belum ada</div>`}
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      <button type="button" class="btn btn-sm btn-primary" id="btnUploadSchoolLogo">Upload Logo Sekolah</button>
+                      ${id.logoSekolah ? `<button type="button" class="btn btn-sm btn-danger" id="btnResetSchoolLogo">Hapus</button>` : ""}
+                    </div>
+                  </div>
                 </div>
               </div>
+              <div class="form-hint" style="margin-top:10px;">Format PNG/JPG/WEBP (disarankan PNG/JPG agar ikut tersemat penuh di file Word .docx).</div>
+            </div>
+          </div>
+
+          <!-- Pengaturan Tampilan / Layout Editor -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Layout Editor (Tampilan Cetak &amp; Ekspor)</h3>
+                <div class="card-subtitle">Ukuran kertas, margin, jenis huruf &amp; posisi logo Kop Surat</div>
+              </div>
+            </div>
+            <div class="card-body">
+              ${renderLayoutEditorFormFields("inlineLayoutForm")}
             </div>
           </div>
 
@@ -1660,18 +1981,12 @@
             <div class="card-header">
               <div>
                 <h3 class="card-title">Pratinjau Kop Surat</h3>
-                <div class="card-subtitle">Tampilan pada dokumen cetak PDF &amp; Word</div>
+                <div class="card-subtitle">Tampilan pada dokumen cetak PDF &amp; Word (.docx)</div>
               </div>
             </div>
             <div class="card-body">
-              <div class="kop-preview-box">
-                ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? `<img src="${esc(id.logoSekolah)}" alt="Logo Sekolah">` : ""}
-                <div class="kop-preview-text">
-                  <div style="font-size:11px;font-weight:700;text-transform:uppercase;">${esc(id.instansi)}</div>
-                  <div style="font-size:11px;font-weight:700;text-transform:uppercase;">${esc(id.dinas)}</div>
-                  <div style="font-size:15px;font-weight:800;text-transform:uppercase;color:var(--primary-dark);margin:2px 0;">${esc(id.sekolah)}</div>
-                  <div style="font-size:11px;color:var(--ink-muted);">${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</div>
-                </div>
+              <div style="border-bottom:3px double #1F2937;padding-bottom:10px;">
+                ${renderKopInnerHtml()}
               </div>
             </div>
           </div>
@@ -2372,15 +2687,132 @@
     setLoginRole(selectedLoginRole);
   }
 
+  function renderLayoutEditorFormFields(formId) {
+    const cfg = window.SIAP_EXPORT ? window.SIAP_EXPORT.getLayoutConfig(state) : window.SIPAK_DATA.DEFAULT_LAYOUT;
+    return `
+      <form id="${formId}" class="form-grid">
+        <div class="form-field">
+          <label>Ukuran Kertas</label>
+          <select class="select" name="paperSize">
+            <option value="A4" ${cfg.paperSize === "A4" ? "selected" : ""}>A4 (210 × 297 mm)</option>
+            <option value="F4" ${cfg.paperSize === "F4" ? "selected" : ""}>F4 / Folio (215 × 330 mm)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Orientasi Halaman</label>
+          <select class="select" name="orientation">
+            <option value="landscape" ${cfg.orientation === "landscape" ? "selected" : ""}>Landscape (Mendatar)</option>
+            <option value="portrait" ${cfg.orientation === "portrait" ? "selected" : ""}>Portrait (Tegak)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Margin Kertas</label>
+          <select class="select" name="marginMm">
+            <option value="10" ${cfg.marginMm === 10 ? "selected" : ""}>Sempit (10 mm)</option>
+            <option value="12" ${cfg.marginMm === 12 ? "selected" : ""}>Standar (12 mm)</option>
+            <option value="15" ${cfg.marginMm === 15 ? "selected" : ""}>Normal (15 mm)</option>
+            <option value="20" ${cfg.marginMm === 20 ? "selected" : ""}>Lebar (20 mm)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Jenis Huruf (Font)</label>
+          <select class="select" name="fontFamily">
+            <option value="Calibri" ${cfg.fontFamily === "Calibri" ? "selected" : ""}>Calibri (Modern)</option>
+            <option value="Times New Roman" ${cfg.fontFamily === "Times New Roman" ? "selected" : ""}>Times New Roman (Resmi)</option>
+            <option value="Arial" ${cfg.fontFamily === "Arial" ? "selected" : ""}>Arial (Bersih)</option>
+            <option value="Georgia" ${cfg.fontFamily === "Georgia" ? "selected" : ""}>Georgia (Editorial)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Ukuran Font Isi</label>
+          <select class="select" name="fontSizePt">
+            <option value="8.5" ${cfg.fontSizePt === 8.5 ? "selected" : ""}>8.5 pt (Padat)</option>
+            <option value="9.5" ${cfg.fontSizePt === 9.5 ? "selected" : ""}>9.5 pt (Standar)</option>
+            <option value="10.5" ${cfg.fontSizePt === 10.5 ? "selected" : ""}>10.5 pt (Besar)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label>Logo Kop Surat</label>
+          <select class="select" name="kopLogoMode">
+            <option value="dinas-sekolah" ${cfg.kopLogoMode === "dinas-sekolah" ? "selected" : ""}>Dinas (Kiri) &amp; Sekolah (Kanan)</option>
+            <option value="sekolah" ${cfg.kopLogoMode === "sekolah" ? "selected" : ""}>Logo Sekolah Saja</option>
+            <option value="none" ${cfg.kopLogoMode === "none" ? "selected" : ""}>Tanpa Logo</option>
+          </select>
+        </div>
+        ${formId === "inlineLayoutForm" ? `
+          <div class="form-field full" style="flex-direction:row;justify-content:flex-end;">
+            <button type="submit" class="btn btn-sm btn-primary">Simpan Pengaturan Tampilan</button>
+          </div>
+        ` : ""}
+      </form>
+    `;
+  }
+
+  function applyLayoutFromForm(formEl) {
+    const fd = new FormData(formEl);
+    state.layout = {
+      paperSize: fd.get("paperSize") === "F4" ? "F4" : "A4",
+      orientation: fd.get("orientation") === "portrait" ? "portrait" : "landscape",
+      marginMm: Number(fd.get("marginMm")) || 12,
+      fontFamily: fd.get("fontFamily") || "Calibri",
+      fontSizePt: Number(fd.get("fontSizePt")) || 9.5,
+      kopLogoMode: fd.get("kopLogoMode") || "dinas-sekolah"
+    };
+    saveState("Pengaturan tampilan cetak & ekspor berhasil disimpan.");
+  }
+
+  function openLayoutEditorModal() {
+    if (blockIfPengawas("ubah tampilan cetak")) return;
+    openModal(
+      "Atur Tampilan Cetak & Ekspor (Layout Editor)",
+      renderLayoutEditorFormFields("modalLayoutForm"),
+      `
+        <button class="btn" id="modalCancel">Batal</button>
+        <button class="btn btn-primary" id="modalSave">Simpan Layout</button>
+      `
+    );
+    document.getElementById("modalCancel").onclick = closeModal;
+    document.getElementById("modalSave").onclick = () => {
+      applyLayoutFromForm(document.getElementById("modalLayoutForm"));
+      closeModal();
+      renderCurrentPage();
+    };
+  }
+
   function enterApp(session) {
     currentSession = session;
     const loginScreen = document.getElementById("loginScreen");
     const appShell = document.getElementById("appShell");
     if (loginScreen) loginScreen.style.display = "none";
     if (appShell) appShell.style.display = "flex";
+
+    // Multi-Tenant workspace selection
+    let promptFirstClone = false;
+    if (session.role === "admin") {
+      activeWorkspaceId = "master";
+      state = loadMasterTemplate();
+    } else if (session.role === "pengawas") {
+      activeWorkspaceId = "master";
+      state = loadMasterTemplate();
+    } else {
+      activeWorkspaceId = session.userId;
+      const existing = loadUserWorkspace(session.userId);
+      if (existing) {
+        state = existing;
+      } else {
+        // Initialize cleanly from Master Template and show onboarding dialog
+        state = loadMasterTemplate();
+        promptFirstClone = true;
+      }
+    }
+
     if (ui.page === "users" && !isAdmin()) ui.page = "dashboard";
     if (ui.page === "identitas" && isPengawas()) ui.page = "dashboard";
     navigate(ui.page);
+
+    if (promptFirstClone) {
+      openCloneMasterModal(true);
+    }
   }
 
   // ==================== MODALS (CRUD) ====================
@@ -3195,17 +3627,22 @@
     return { title, tableHtml };
   }
 
-  function exportWord() {
-    if (blockIfPengawas("unduh Word")) return;
+  function exportWordFallbackDoc() {
     const id = state.identity;
     const { title, tableHtml } = buildExportTableHtml();
+    const cfg = window.SIAP_EXPORT ? window.SIAP_EXPORT.getLayoutConfig(state) : { paperSize: "A4", orientation: "landscape", marginMm: 12, fontFamily: "Calibri", fontSizePt: 9.5, kopLogoMode: "dinas-sekolah" };
+    const sizeCss = cfg.paperSize === "F4"
+      ? (cfg.orientation === "portrait" ? "21.5cm 33cm" : "33cm 21.5cm")
+      : (cfg.orientation === "portrait" ? "21cm 29.7cm" : "29.7cm 21cm");
+    const showDinas = cfg.kopLogoMode === "dinas-sekolah" && id.logoDinas && isSafeImgSrc(id.logoDinas);
+    const showSekolah = (cfg.kopLogoMode === "dinas-sekolah" || cfg.kopLogoMode === "sekolah") && id.logoSekolah && isSafeImgSrc(id.logoSekolah);
     const html = `
       <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
       <head><meta charset="utf-8"><title>${esc(title)}</title>
       <style>
-        @page WordSection1 { size: 29.7cm 21cm; margin: 1.5cm; mso-page-orientation: landscape; }
+        @page WordSection1 { size: ${sizeCss}; margin: ${cfg.marginMm / 10}cm; mso-page-orientation: ${cfg.orientation}; }
         div.WordSection1 { page: WordSection1; }
-        body { font-family: 'Calibri', 'Arial', sans-serif; font-size: 9.5pt; color: #111; }
+        body { font-family: '${cfg.fontFamily}', Arial, sans-serif; font-size: ${cfg.fontSizePt}pt; color: #111; }
         .kop { text-align: center; border-bottom: 3px double #000; padding-bottom: 8px; margin-bottom: 14px; }
         .kop h2 { margin: 2px 0; font-size: 14pt; }
         .kop p { margin: 1px 0; font-size: 9.5pt; }
@@ -3217,12 +3654,12 @@
       </style></head>
       <body><div class="WordSection1">
         <div class="kop">
-          ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? `<table style="border:none;margin:0;"><tr><td style="border:none;width:72px;vertical-align:middle;text-align:left;"><img src="${esc(id.logoSekolah)}" width="58" height="58" style="object-fit:contain;"></td><td style="border:none;text-align:center;vertical-align:middle;">` : ""}
+          ${(showDinas || showSekolah) ? `<table style="border:none;margin:0;"><tr><td style="border:none;width:72px;vertical-align:middle;text-align:left;">${showDinas ? `<img src="${esc(id.logoDinas)}" width="58" height="58">` : ""}</td><td style="border:none;text-align:center;vertical-align:middle;">` : ""}
           <p><strong>${esc(id.instansi)}</strong></p>
           <p><strong>${esc(id.dinas)}</strong></p>
           <h2>${esc(id.sekolah)}</h2>
           <p>${esc(id.alamat)} ${id.npsn ? "• NPSN: " + esc(id.npsn) : ""}</p>
-          ${id.logoSekolah && isSafeImgSrc(id.logoSekolah) ? `</td></tr></table>` : ""}
+          ${(showDinas || showSekolah) ? `</td><td style="border:none;width:72px;vertical-align:middle;text-align:right;">${showSekolah ? `<img src="${esc(id.logoSekolah)}" width="58" height="58">` : ""}</td></tr></table>` : ""}
         </div>
         <h3 style="text-align:center;margin:8px 0 4px;">${esc(title)}</h3>
         <p style="text-align:center;margin:0 0 10px;">${esc(id.mapel)} • Kelas ${GRADE_ROMAN[ui.grade]} (Fase D) • TA ${esc(id.tahunAjaran)}</p>
@@ -3238,8 +3675,30 @@
     showToast("Dokumen Word (.doc) berhasil diunduh.");
   }
 
-  function exportExcel() {
-    if (blockIfPengawas("unduh Excel")) return;
+  async function exportWord() {
+    if (blockIfPengawas("unduh Word")) return;
+    const { title, tableHtml } = buildExportTableHtml();
+    const fileSlug = `${ui.page}-pak-kelas-${ui.grade}.docx`.replace(/[^a-z0-9.-]/gi, "");
+    if (window.SIAP_EXPORT) {
+      try {
+        const res = await window.SIAP_EXPORT.exportRealDocx({
+          state,
+          title,
+          gradeRoman: GRADE_ROMAN[ui.grade],
+          tableHtml,
+          filename: fileSlug,
+          fallbackFn: exportWordFallbackDoc
+        });
+        if (res.mode === "docx") showToast(`Dokumen Word asli (${fileSlug}) berhasil diunduh.`);
+        return;
+      } catch (err) {
+        console.warn("docx.js fallback ke .doc:", err);
+      }
+    }
+    exportWordFallbackDoc();
+  }
+
+  function exportExcelFallbackXls() {
     const id = state.identity;
     const { title, tableHtml } = buildExportTableHtml();
     const html = `
@@ -3258,6 +3717,26 @@
     const fileSlug = `${ui.page}-pak-kelas-${ui.grade}`.replace(/[^a-z0-9-]/gi, "");
     downloadBlob("\ufeff" + html, `${fileSlug}.xls`, "application/vnd.ms-excel");
     showToast("Dokumen Excel (.xls) berhasil diunduh.");
+  }
+
+  function exportExcel(bundleAll = false) {
+    if (blockIfPengawas("unduh Excel")) return;
+    if (window.SIAP_EXPORT) {
+      const res = window.SIAP_EXPORT.exportRealXlsx({
+        state,
+        page: ui.page,
+        grade: ui.grade,
+        gradeRoman: GRADE_ROMAN[ui.grade],
+        semester: ui.semester,
+        bundleAll,
+        fallbackFn: exportExcelFallbackXls
+      });
+      if (res.mode === "xlsx") {
+        showToast(bundleAll ? `Paket Excel Lengkap (${res.filename}) berhasil diunduh.` : `Excel asli (${res.filename}) berhasil diunduh.`);
+      }
+      return;
+    }
+    exportExcelFallbackXls();
   }
 
   function exportJsonBackup() {
@@ -3531,8 +4010,37 @@
           return;
         }
         if (!confirm("Kembalikan logo aplikasi ke logo bawaan SIAP-PAK-SMP?")) return;
-        state.identity.logoAplikasi = "";
-        saveState("Logo aplikasi dikembalikan ke bawaan.");
+        appConfig.logoAplikasi = "";
+        saveAppConfig("Logo aplikasi dikembalikan ke bawaan.");
+        renderCurrentPage();
+      };
+    }
+
+    const btnUpDinas = document.getElementById("btnUploadDinasLogo");
+    if (btnUpDinas) {
+      btnUpDinas.onclick = () => {
+        if (blockIfPengawas("upload logo dinas")) return;
+        const inp = document.getElementById("dinasLogoInput");
+        if (inp) { inp.value = ""; inp.click(); }
+      };
+    }
+    const btnResetDinas = document.getElementById("btnResetDinasLogo");
+    if (btnResetDinas) {
+      btnResetDinas.onclick = () => {
+        if (blockIfPengawas("hapus logo dinas")) return;
+        if (!confirm("Hapus Logo Dinas Pendidikan dari Kop Surat?")) return;
+        state.identity.logoDinas = "";
+        saveState("Logo Dinas berhasil dihapus.");
+        renderCurrentPage();
+      };
+    }
+
+    const inlineLayoutForm = document.getElementById("inlineLayoutForm");
+    if (inlineLayoutForm) {
+      inlineLayoutForm.onsubmit = (e) => {
+        e.preventDefault();
+        if (blockIfPengawas("ubah tampilan cetak")) return;
+        applyLayoutFromForm(inlineLayoutForm);
         renderCurrentPage();
       };
     }
@@ -3590,12 +4098,13 @@
     if (btnReset) {
       btnReset.onclick = () => {
         if (!isAdmin()) {
-          alert("Hanya Master Admin yang dapat mereset seluruh data.");
+          alert("Hanya Master Admin yang dapat mereset Master Template.");
           return;
         }
-        if (!confirm("Yakin ingin mereset SELURUH data ke bawaan Kurikulum Merdeka? Pastikan Anda sudah mengunduh backup JSON bila diperlukan.")) return;
+        if (!confirm("Yakin ingin mereset MASTER TEMPLATE ke bawaan Kurikulum Merdeka? Ruang kerja pribadi guru yang sudah disalin TIDAK akan tertimpa.")) return;
+        activeWorkspaceId = "master";
         state = window.SIPAK_DATA.buildDefaultState();
-        saveState("Data berhasil direset ke bawaan awal.");
+        saveState("Master Template berhasil direset ke bawaan awal.");
         renderCurrentPage();
       };
     }
@@ -3812,8 +4321,22 @@
     });
     document.getElementById("btnExportExcel").addEventListener("click", () => {
       expMenu.classList.remove("open");
-      exportExcel();
+      exportExcel(false);
     });
+    const btnExcelAll = document.getElementById("btnExportExcelAll");
+    if (btnExcelAll) {
+      btnExcelAll.addEventListener("click", () => {
+        expMenu.classList.remove("open");
+        exportExcel(true);
+      });
+    }
+    const btnLayoutEd = document.getElementById("btnOpenLayoutEditor");
+    if (btnLayoutEd) {
+      btnLayoutEd.addEventListener("click", () => {
+        expMenu.classList.remove("open");
+        openLayoutEditorModal();
+      });
+    }
     document.getElementById("btnExportJson").addEventListener("click", () => {
       expMenu.classList.remove("open");
       exportJsonBackup();
@@ -3835,8 +4358,29 @@
           256,
           false,
           (dataUrl) => {
-            state.identity.logoAplikasi = dataUrl;
-            saveState("Logo aplikasi berhasil diperbarui.");
+            appConfig.logoAplikasi = dataUrl;
+            saveAppConfig("Logo aplikasi berhasil diperbarui.");
+            renderCurrentPage();
+          },
+          (errMsg) => alert(errMsg)
+        );
+      });
+    }
+
+    // Dinas Pendidikan Logo upload handler (User/Guru & Master Admin)
+    const dinasLogoInput = document.getElementById("dinasLogoInput");
+    if (dinasLogoInput) {
+      dinasLogoInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        e.target.value = "";
+        if (!file || blockIfPengawas("upload logo dinas")) return;
+        resizeImageFile(
+          file,
+          256,
+          false,
+          (dataUrl) => {
+            state.identity.logoDinas = dataUrl;
+            saveState("Logo Dinas Pendidikan berhasil diperbarui.");
             renderCurrentPage();
           },
           (errMsg) => alert(errMsg)
