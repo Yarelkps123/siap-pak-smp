@@ -9,17 +9,28 @@
   const USERS_KEY = "siap_pak_smp_users_v1";
   const SESSION_KEY = "siap_pak_smp_session_v1";
   const PENGAWAS_SEED_KEY = "siap_pak_smp_pengawas_seeded_v1";
+  const MGMP_SEED_KEY = "siap_pak_smp_mgmp_seeded_v1";
+
+  const DEFAULT_MGMP_ID = "mgmp-kapuas";
+  const DEFAULT_MGMP_NAME = "MGMP PAK SMP Kab. Kapuas";
 
   const ROLE_LABELS = {
     admin: "Master Admin",
+    mgmp: "Ketua MGMP PAK SMP",
     user: "User (Guru)",
     pengawas: "Pengawas"
   };
 
   function normalizeRole(role) {
     if (role === "admin") return "admin";
+    if (role === "mgmp") return "mgmp";
     if (role === "pengawas") return "pengawas";
     return "user";
+  }
+
+  function slugMgmp(name) {
+    const clean = String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    return clean ? ("mgmp-" + clean.replace(/^mgmp-/, "")) : DEFAULT_MGMP_ID;
   }
 
   // Simple deterministic digest so default/stored passphrases are not saved raw
@@ -44,11 +55,27 @@
         username: "admin",
         nama: "Master Administrator",
         email: "admin@siappak.sch.id",
-        role: "admin", // 'admin' | 'user' | 'pengawas'
+        role: "admin", // 'admin' | 'mgmp' | 'user' | 'pengawas'
         aktif: true,
-        sekolah: "SMP Negeri Harapan Bangsa",
+        sekolah: "Kementerian / Admin Pusat",
+        mgmpId: "all",
+        mgmpNama: "Semua Wilayah MGMP",
         foto: "",
         pwdHash: simpleDigest("admin123"),
+        createdAt: "2026-07-13"
+      },
+      {
+        id: "u-mgmp-1",
+        username: "mgmp",
+        nama: "Pnt. Daniel Hartono, M.Th.",
+        email: "ketua.mgmp@siappak.sch.id",
+        role: "mgmp",
+        aktif: true,
+        sekolah: "SMP Negeri 1 Kapuas",
+        mgmpId: DEFAULT_MGMP_ID,
+        mgmpNama: DEFAULT_MGMP_NAME,
+        foto: "",
+        pwdHash: simpleDigest("mgmp123"),
         createdAt: "2026-07-13"
       },
       {
@@ -59,6 +86,8 @@
         role: "user",
         aktif: true,
         sekolah: "SMP Negeri Harapan Bangsa",
+        mgmpId: DEFAULT_MGMP_ID,
+        mgmpNama: DEFAULT_MGMP_NAME,
         foto: "",
         pwdHash: simpleDigest("guru123"),
         createdAt: "2026-07-13"
@@ -71,11 +100,28 @@
         role: "pengawas",
         aktif: true,
         sekolah: "Dinas Pendidikan / Pengawas PAK",
+        mgmpId: DEFAULT_MGMP_ID,
+        mgmpNama: DEFAULT_MGMP_NAME,
         foto: "",
         pwdHash: simpleDigest("pengawas123"),
         createdAt: "2026-07-13"
       }
     ];
+  }
+
+  function hydrateUserFields(list) {
+    let changed = false;
+    list.forEach(u => {
+      if (!u.mgmpId) {
+        u.mgmpId = u.role === "admin" ? "all" : DEFAULT_MGMP_ID;
+        changed = true;
+      }
+      if (!u.mgmpNama) {
+        u.mgmpNama = u.role === "admin" ? "Semua Wilayah MGMP" : DEFAULT_MGMP_NAME;
+        changed = true;
+      }
+    });
+    return changed;
   }
 
   function loadUsers() {
@@ -84,15 +130,26 @@
       if (raw) {
         const list = JSON.parse(raw);
         if (Array.isArray(list) && list.length > 0) {
+          let dirty = hydrateUserFields(list);
           // Seed default pengawas account once for existing browser storage
           if (!list.some(u => u.role === "pengawas") && !localStorage.getItem(PENGAWAS_SEED_KEY)) {
             const p = buildDefaultUsers().find(u => u.role === "pengawas");
             if (p && !list.some(u => u.username.toLowerCase() === p.username)) {
               list.push(p);
-              saveUsers(list);
+              dirty = true;
             }
             localStorage.setItem(PENGAWAS_SEED_KEY, "1");
           }
+          // Seed default Ketua MGMP account once for existing browser storage
+          if (!list.some(u => u.role === "mgmp") && !localStorage.getItem(MGMP_SEED_KEY)) {
+            const m = buildDefaultUsers().find(u => u.role === "mgmp");
+            if (m && !list.some(u => u.username.toLowerCase() === m.username)) {
+              list.push(m);
+              dirty = true;
+            }
+            localStorage.setItem(MGMP_SEED_KEY, "1");
+          }
+          if (dirty) saveUsers(list);
           return list;
         }
       }
@@ -101,7 +158,10 @@
     }
     const defaults = buildDefaultUsers();
     saveUsers(defaults);
-    try { localStorage.setItem(PENGAWAS_SEED_KEY, "1"); } catch (e) {}
+    try {
+      localStorage.setItem(PENGAWAS_SEED_KEY, "1");
+      localStorage.setItem(MGMP_SEED_KEY, "1");
+    } catch (e) {}
     return defaults;
   }
 
@@ -128,6 +188,8 @@
         email: user.email,
         role: user.role,
         sekolah: user.sekolah,
+        mgmpId: user.mgmpId || (user.role === "admin" ? "all" : DEFAULT_MGMP_ID),
+        mgmpNama: user.mgmpNama || (user.role === "admin" ? "Semua Wilayah MGMP" : DEFAULT_MGMP_NAME),
         foto: user.foto || "",
         loginAt: sess.loginAt
       };
@@ -181,7 +243,7 @@
     sessionStorage.removeItem(SESSION_KEY);
   }
 
-  function addUser({ username, nama, email, role, password, sekolah, foto }) {
+  function addUser({ username, nama, email, role, password, sekolah, mgmpId, mgmpNama, foto }) {
     const uClean = String(username || "").trim().toLowerCase().replace(/\s+/g, "");
     if (!uClean || !nama || !password) {
       return { ok: false, message: "Username, nama lengkap, dan kata sandi wajib diisi." };
@@ -200,14 +262,24 @@
     if (emailClean && users.some(u => u.email && u.email.toLowerCase() === emailClean)) {
       return { ok: false, message: `Email "${emailClean}" sudah terdaftar.` };
     }
+    const normRole = normalizeRole(role);
+    const resolvedMgmpNama = normRole === "admin"
+      ? "Semua Wilayah MGMP"
+      : (String(mgmpNama || "").trim() || DEFAULT_MGMP_NAME);
+    const resolvedMgmpId = normRole === "admin"
+      ? "all"
+      : (String(mgmpId || "").trim() || slugMgmp(resolvedMgmpNama));
+
     const newUser = {
       id: "u-" + Date.now(),
       username: uClean,
       nama: String(nama).trim(),
       email: String(email || "").trim(),
-      role: normalizeRole(role),
+      role: normRole,
       aktif: true,
       sekolah: String(sekolah || "").trim(),
+      mgmpId: resolvedMgmpId,
+      mgmpNama: resolvedMgmpNama,
       foto: foto || "",
       pwdHash: simpleDigest(password),
       createdAt: new Date().toISOString().slice(0, 10)
@@ -217,13 +289,25 @@
     return { ok: true, user: newUser };
   }
 
-  // Self-registration from Login screen: only allows 'user' or 'pengawas' (never 'admin')
-  function registerUser({ username, nama, email, sekolah, password, confirmPassword, role }) {
+  // Self-registration from Login screen: only allows 'user' or 'pengawas' (never 'admin' or 'mgmp')
+  function registerUser({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role }) {
     if (password !== confirmPassword) {
       return { ok: false, message: "Konfirmasi kata sandi tidak cocok." };
     }
     const safeRole = role === "pengawas" ? "pengawas" : "user";
-    return addUser({ username, nama, email, sekolah, password, role: safeRole, foto: "" });
+    return addUser({ username, nama, email, sekolah, mgmpNama, password, role: safeRole, foto: "" });
+  }
+
+  function listMgmpUnits() {
+    const users = loadUsers();
+    const map = new Map();
+    map.set(DEFAULT_MGMP_ID, DEFAULT_MGMP_NAME);
+    users.forEach(u => {
+      if (u.mgmpId && u.mgmpId !== "all") {
+        map.set(u.mgmpId, u.mgmpNama || u.mgmpId);
+      }
+    });
+    return Array.from(map.entries()).map(([id, nama]) => ({ id, nama }));
   }
 
   function updateUser(id, patch) {
@@ -242,6 +326,13 @@
     if (patch.email !== undefined) u.email = String(patch.email).trim();
     if (patch.role !== undefined) u.role = normalizeRole(patch.role);
     if (patch.sekolah !== undefined) u.sekolah = String(patch.sekolah).trim();
+    if (patch.mgmpNama !== undefined) {
+      u.mgmpNama = u.role === "admin" ? "Semua Wilayah MGMP" : (String(patch.mgmpNama).trim() || DEFAULT_MGMP_NAME);
+      if (patch.mgmpId === undefined) u.mgmpId = u.role === "admin" ? "all" : slugMgmp(u.mgmpNama);
+    }
+    if (patch.mgmpId !== undefined) {
+      u.mgmpId = u.role === "admin" ? "all" : (String(patch.mgmpId).trim() || DEFAULT_MGMP_ID);
+    }
     if (patch.foto !== undefined) u.foto = String(patch.foto || "");
     if (patch.aktif !== undefined) u.aktif = !!patch.aktif;
     if (patch.password && String(patch.password).trim().length > 0) {
@@ -273,7 +364,11 @@
 
   window.SIAP_AUTH = {
     ROLE_LABELS,
+    DEFAULT_MGMP_ID,
+    DEFAULT_MGMP_NAME,
     loadUsers,
+    listMgmpUnits,
+    slugMgmp,
     getSession,
     login,
     logout,
