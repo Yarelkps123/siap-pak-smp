@@ -6,11 +6,12 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 
 ## Fitur Lengkap
 
-1. **Login Template & Daftar User Baru** (`auth.js`)
-   - Tersedia tombol **Daftar User Baru** di halaman login untuk mendaftarkan akun **User (Guru)** atau **Pengawas** secara mandiri.
-   - **User (Guru):** `guru` / `guru123` — akses penuh perangkat ajar, upload dokumen, cetak/ekspor PDF/Word/Excel, edit logo sekolah & foto profil sendiri. **Tidak dapat mengakses bagian Cadangan & Pulihkan Data maupun Backup JSON.**
-   - **Pengawas (Read-Only):** `pengawas` / `pengawas123` — hanya dapat login dan membaca (Beranda, CP, TP, ATP, KKTP, Modul Ajar, Prota, Prosem). Fitur download, cetak/PDF, copy/cut, klik kanan, drag/seleksi teks, edit, dan upload dinonaktifkan, disertai watermark pengguna & layar pelindung otomatis saat jendela kehilangan fokus / upaya tangkapan layar.
-   - **Master Admin:** `admin` / `admin123` — semua akses penuh + menu **Kelola Pengguna** (tambah/edit/reset sandi, aktif/nonaktif, hapus akun untuk Guru, Pengawas, dan Admin), **Cadangan & Pulihkan Data (JSON)**, dan **Reset Data Awal**.
+1. **Login Template (4 Peran) & Daftar User Baru** (`auth.js`)
+   - Tersedia tombol **Daftar User Baru** di halaman login untuk mendaftarkan akun **User (Guru)** atau **Pengawas** secara mandiri beserta **Unit Tugas (Sekolah)** dan **Wilayah / MGMP**.
+   - **Master Admin:** `admin` / `admin123` — akses penuh global (**Master Template**, **Logo Aplikasi**, semua akun **Ketua MGMP / Guru / Pengawas**, Backup/Restore Master, & Reset Data).
+   - **Ketua MGMP PAK SMP (Admin Lokal):** `mgmp` / `mgmp123` — mengelola akun **Guru & Pengawas lokal** dalam wilayah MGMP-nya, meninjau perangkat ajar seluruh guru binaannya (filter **Unit Tugas** & **Nama Guru**), serta **Backup/Restore lokal MGMP** *(tidak bisa mengubah Master Template, Logo Aplikasi, atau MGMP lain)*.
+   - **User (Guru PAK):** `guru` / `guru123` — ruang kerja pribadi terisolasi (`Salin dari Master Template`), upload dokumen, Logo Dinas/Sekolah, Layout Editor, cetak/ekspor PDF/Word/Excel. **Tidak dapat mengakses Backup/Restore, Logo Aplikasi, maupun Kelola Pengguna.**
+   - **Pengawas (Read-Only):** `pengawas` / `pengawas123` — hanya dapat login dan **membaca semua guru lokal** dengan filter **Unit Tugas (Sekolah)** dan **Nama Guru / User**. Fitur download, cetak/PDF, copy/cut, klik kanan, drag/seleksi teks, edit, dan upload dinonaktifkan, disertai watermark pengguna & layar pelindung otomatis saat jendela kehilangan fokus / upaya tangkapan layar.
    - *(Catatan: autentikasi lokal berbasis `localStorage` untuk demo/prototipe/penggunaan lokal.)*
 
 2. **Perangkat Kurikulum Terintegrasi** (`data.js`, `modul.js`, `app.js`)
@@ -30,7 +31,7 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 4. **Multi-Tenant Workspace & Sistem Master Template**
    - **Master Template Bank (`siap_pak_smp_master_v1`):** Dikelola oleh **Master Admin** tanpa menimpa draf guru yang sudah diedit.
    - **Ruang Kerja Pribadi per Guru (`siap_pak_smp_ws_<user_id>`):** Saat login pertama kali, guru dapat memilih **Salin dari Master Template** atau mulai ruang kosong. Data sekolah, logo, CP/TP/ATP/KKTP/Modul/Prota/Prosem terisolasi per akun guru.
-   - **Peninjauan Pengawas & Admin:** Dropdown **Pilih Ruang Kerja** memungkinkan **Pengawas** (Read-Only penuh) maupun **Master Admin** meninjau ruang kerja guru tanpa mengubah data mereka.
+   - **Peninjauan Per Unit Tugas & Nama Guru:** Dropdown berjenjang **Semua Unit Tugas (Sekolah)** → **Nama Guru / User** memungkinkan **Pengawas** (Read-Only penuh), **Ketua MGMP**, maupun **Master Admin** meninjau perangkat ajar guru tanpa mengubah data mereka.
    - Blueprint database relasional PostgreSQL/Supabase Multi-Tenant tersedia di [`schema.sql`](./schema.sql).
 
 5. **Logo Aplikasi, Logo Dinas/Sekolah, Foto Pengguna & Layout Editor**
