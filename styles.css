@@ -3054,6 +3054,36 @@ body.pengawas-mode.pengawas-blurred .pengawas-shield {
   background: #6C3B6E;
 }
 
+.temp-pwd-box {
+  background: var(--primary-soft);
+  border: 1.5px dashed var(--primary);
+  border-radius: 10px;
+  padding: 18px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.temp-pwd-label {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.temp-pwd-value {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 3px;
+  color: var(--primary-dark);
+  background: #FFFFFF;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 20px;
+  user-select: all;
+}
+
 @media (max-width: 860px) {
   .workspace-bar { padding: 8px 14px; }
   .dual-logo-grid { grid-template-columns: 1fr; }

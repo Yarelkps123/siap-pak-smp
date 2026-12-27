@@ -61,6 +61,7 @@
   let activeUnitFilter = "all"; // 'all' | <sekolah>
   let selectedLoginRole = "user";
   let authScreenMode = "login"; // 'login' | 'register'
+  let modalLocked = false;
 
   function isAdmin() {
     return !!(currentSession && currentSession.role === "admin");
@@ -388,10 +389,14 @@
     document.getElementById("modalBackdrop").classList.add("open");
   }
 
-  function closeModal() {
+  function closeModal(force) {
+    if (modalLocked && force !== true) return;
+    modalLocked = false;
     document.getElementById("modalBackdrop").classList.remove("open");
     const modalEl = document.querySelector("#modalBackdrop .modal");
     if (modalEl) modalEl.classList.remove("modal-wide");
+    const closeBtn = document.getElementById("modalCloseBtn");
+    if (closeBtn) closeBtn.style.visibility = "";
   }
 
   function uploadBtnHtml(target) {
@@ -2549,6 +2554,11 @@
       const isSelf = currentSession && currentSession.userId === u.id;
       const roleBadgeCls = u.role === "admin" ? "badge-gold" : u.role === "mgmp" ? "badge-mgmp" : u.role === "pengawas" ? "badge-pengawas" : "badge-el-1";
       const roleLabel = (window.SIAP_AUTH && window.SIAP_AUTH.ROLE_LABELS[u.role]) || "User (Guru)";
+      const pwdStatusHtml = u.mustChangePassword
+        ? `<span class="badge badge-warn">Wajib diganti</span>`
+        : u.passwordUpdatedAt
+          ? `<span class="badge badge-ok" style="font-size:10.5px;">Diubah ${esc(u.passwordUpdatedAt)}</span>`
+          : `<span style="font-size:11.5px;color:var(--ink-muted);">Sandi awal</span>`;
       return `
         <tr>
           <td>
@@ -2573,10 +2583,14 @@
               ${u.aktif ? "✓ Aktif" : "✗ Nonaktif"}
             </button>
           </td>
+          <td class="center">${pwdStatusHtml}</td>
           <td class="center" style="font-size:12px;color:var(--ink-muted);">${esc(u.createdAt || "-")}</td>
           <td class="actions-col">
             <div class="actions-group">
-              <button class="btn btn-sm btn-icon" title="Edit / Reset Sandi" data-edit-user="${u.id}">
+              <button class="btn btn-sm btn-icon" title="Reset Sandi Sementara" data-reset-pwd="${u.id}" ${isSelf ? "disabled" : ""}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+              </button>
+              <button class="btn btn-sm btn-icon" title="Edit Pengguna" data-edit-user="${u.id}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
               </button>
               <button class="btn btn-sm btn-icon btn-danger" title="Hapus Akun" data-del-user="${u.id}" ${isSelf ? "disabled" : ""}>
@@ -2645,6 +2659,7 @@
                 <th class="center" style="width:145px;">Peran</th>
                 <th>Unit Tugas &amp; MGMP</th>
                 <th class="center" style="width:115px;">Status</th>
+                <th class="center" style="width:138px;">Status Sandi</th>
                 <th class="center" style="width:105px;">Dibuat</th>
                 <th class="actions-col">Aksi</th>
               </tr>
@@ -2754,6 +2769,174 @@
       closeModal();
       renderCurrentPage();
     };
+  }
+
+  function openResetPasswordModal(u) {
+    if (!u) return;
+    if (!confirm(`Reset kata sandi akun "${u.username}" (${u.nama})?\n\nKata sandi lama tidak lagi berlaku dan pengguna wajib mengganti kata sandi sementara saat login berikutnya.`)) {
+      return;
+    }
+    const res = window.SIAP_AUTH.resetUserPassword(u.id);
+    if (!res.ok) {
+      alert(res.message);
+      return;
+    }
+    renderCurrentPage();
+    openModal(
+      `Sandi Sementara — ${u.username}`,
+      `
+        <div class="callout" style="margin-bottom:14px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <div>
+            <strong>Hanya ditampilkan satu kali!</strong> Kata sandi ini tidak disimpan dalam bentuk teks biasa. Salin dan serahkan langsung kepada <strong>${esc(u.nama)}</strong>. Saat login berikutnya, pengguna wajib menggantinya dengan kata sandi baru.
+          </div>
+        </div>
+        <div class="temp-pwd-box">
+          <div class="temp-pwd-label">Kata Sandi Sementara untuk <code>${esc(u.username)}</code></div>
+          <div class="temp-pwd-value" id="tempPwdValue">${esc(res.tempPassword)}</div>
+          <button type="button" class="btn btn-sm btn-primary" id="btnCopyTempPwd">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Salin Sandi</span>
+          </button>
+        </div>
+      `,
+      `<button class="btn btn-primary" id="modalSave">Selesai</button>`
+    );
+    const copyBtn = document.getElementById("btnCopyTempPwd");
+    if (copyBtn) {
+      copyBtn.onclick = () => {
+        const text = res.tempPassword;
+        const done = () => {
+          copyBtn.querySelector("span").textContent = "Tersalin!";
+          showToast("Sandi sementara disalin ke clipboard.");
+          setTimeout(() => {
+            const sp = copyBtn.querySelector("span");
+            if (sp) sp.textContent = "Salin Sandi";
+          }, 1800);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(() => {
+            fallbackCopyText(text);
+            done();
+          });
+        } else {
+          fallbackCopyText(text);
+          done();
+        }
+      };
+    }
+    document.getElementById("modalSave").onclick = closeModal;
+  }
+
+  function fallbackCopyText(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    ta.remove();
+  }
+
+  function openChangeOwnPasswordModal(force = false, onComplete = null) {
+    if (!currentSession) return;
+    modalLocked = !!force;
+    openModal(
+      force ? "Wajib Ganti Kata Sandi Sementara" : "Ganti Kata Sandi Saya",
+      `
+        ${force ? `
+          <div class="callout callout-navy" style="margin-bottom:14px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <div>
+              Akun <strong>${esc(currentSession.username)}</strong> baru saja direset oleh Admin/Ketua MGMP. Wajib ganti kata sandi sementara sebelum melanjutkan.
+            </div>
+          </div>
+        ` : ""}
+        <div id="chgPwdError" class="login-error" style="display:none;margin-bottom:12px;"></div>
+        <form id="chgPwdForm" class="form-grid">
+          <div class="form-field full">
+            <label>${force ? "Kata Sandi Sementara (Saat Ini) *" : "Kata Sandi Lama *"}</label>
+            <input type="password" class="input" id="chgOldPwd" required autocomplete="current-password" placeholder="Masukkan kata sandi saat ini">
+          </div>
+          <div class="form-field">
+            <label>Kata Sandi Baru *</label>
+            <input type="password" class="input" id="chgNewPwd" required minlength="4" autocomplete="new-password" placeholder="Minimal 4 karakter">
+          </div>
+          <div class="form-field">
+            <label>Konfirmasi Sandi Baru *</label>
+            <input type="password" class="input" id="chgConfirmPwd" required minlength="4" autocomplete="new-password" placeholder="Ulangi kata sandi baru">
+          </div>
+        </form>
+      `,
+      force
+        ? `
+          <button class="btn" id="chgPwdLogout">Keluar</button>
+          <button class="btn btn-primary" id="chgPwdSave">Simpan Sandi Baru</button>
+        `
+        : `
+          <button class="btn" id="modalCancel">Batal</button>
+          <button class="btn btn-primary" id="chgPwdSave">Simpan Sandi Baru</button>
+        `
+    );
+    const closeBtn = document.getElementById("modalCloseBtn");
+    if (closeBtn) closeBtn.style.visibility = modalLocked ? "hidden" : "";
+
+    const cancelBtn = document.getElementById("modalCancel");
+    if (cancelBtn) cancelBtn.onclick = () => closeModal();
+
+    const logoutForcedBtn = document.getElementById("chgPwdLogout");
+    if (logoutForcedBtn) {
+      logoutForcedBtn.onclick = () => {
+        window.SIAP_AUTH.logout();
+        currentSession = null;
+        ui.page = "dashboard";
+        closeModal(true);
+        showLoginScreen();
+        showToast("Anda telah keluar dari SIAP-PAK-SMP.");
+      };
+    }
+
+    const doSubmit = () => {
+      const form = document.getElementById("chgPwdForm");
+      if (!form || !form.reportValidity()) return;
+      const oldPwd = document.getElementById("chgOldPwd").value;
+      const newPwd = document.getElementById("chgNewPwd").value;
+      const confirmPwd = document.getElementById("chgConfirmPwd").value;
+      const errEl = document.getElementById("chgPwdError");
+      const res = window.SIAP_AUTH.changeOwnPassword(currentSession.userId, oldPwd, newPwd, confirmPwd);
+      if (!res.ok) {
+        if (errEl) {
+          errEl.textContent = res.message;
+          errEl.style.display = "block";
+        } else {
+          alert(res.message);
+        }
+        return;
+      }
+      modalLocked = false;
+      currentSession = window.SIAP_AUTH.getSession();
+      closeModal(true);
+      showToast("Kata sandi Anda berhasil diperbarui.");
+      if (typeof onComplete === "function") {
+        onComplete();
+      } else if (ui.page === "users") {
+        renderCurrentPage();
+      }
+    };
+
+    const formEl = document.getElementById("chgPwdForm");
+    if (formEl) {
+      formEl.addEventListener("submit", (e) => {
+        e.preventDefault();
+        doSubmit();
+      });
+    }
+    document.getElementById("chgPwdSave").onclick = doSubmit;
+    setTimeout(() => {
+      const oldInput = document.getElementById("chgOldPwd");
+      if (oldInput) oldInput.focus();
+    }, 60);
   }
 
   // ==================== LOGIN SCREEN CONTROLLER ====================
@@ -2960,7 +3143,11 @@
     if (ui.page === "identitas" && isPengawas()) ui.page = "dashboard";
     navigate(ui.page);
 
-    if (promptFirstClone) {
+    if (session.mustChangePassword) {
+      openChangeOwnPasswordModal(true, () => {
+        if (promptFirstClone) openCloneMasterModal(true);
+      });
+    } else if (promptFirstClone) {
       openCloneMasterModal(true);
     }
   }
@@ -4289,6 +4476,18 @@
       return false;
     }
 
+    document.querySelectorAll("[data-reset-pwd]").forEach(btn => {
+      btn.onclick = () => {
+        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.resetPwd);
+        if (!isUserInAdminOrMgmpScope(u)) return;
+        if (currentSession && currentSession.userId === u.id) {
+          openChangeOwnPasswordModal(false);
+          return;
+        }
+        openResetPasswordModal(u);
+      };
+    });
+
     document.querySelectorAll("[data-edit-user]").forEach(btn => {
       btn.onclick = () => {
         const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.editUser);
@@ -4636,12 +4835,12 @@
     });
 
     // Modal close
-    document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
+    document.getElementById("modalCloseBtn").addEventListener("click", () => closeModal(false));
     document.getElementById("modalBackdrop").addEventListener("click", (e) => {
-      if (e.target.id === "modalBackdrop") closeModal();
+      if (e.target.id === "modalBackdrop") closeModal(false);
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeModal();
+      if (e.key === "Escape") closeModal(false);
     });
 
     // Pengawas Read-Only & Deterrent Guards (Copy / Cut / Context Menu / PrintScreen / DevTools / Blur Shield)
@@ -4832,12 +5031,18 @@
       });
     }
 
+    const changeOwnPwdBtn = document.getElementById("btnChangeOwnPwd");
+    if (changeOwnPwdBtn) {
+      changeOwnPwdBtn.addEventListener("click", () => openChangeOwnPasswordModal(false));
+    }
+
     const logoutBtn = document.getElementById("btnLogout");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", () => {
         window.SIAP_AUTH.logout();
         currentSession = null;
         ui.page = "dashboard";
+        closeModal(true);
         showLoginScreen();
         showToast("Anda telah keluar dari SIAP-PAK-SMP.");
       });

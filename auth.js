@@ -191,6 +191,8 @@
         mgmpId: user.mgmpId || (user.role === "admin" ? "all" : DEFAULT_MGMP_ID),
         mgmpNama: user.mgmpNama || (user.role === "admin" ? "Semua Wilayah MGMP" : DEFAULT_MGMP_NAME),
         foto: user.foto || "",
+        mustChangePassword: !!user.mustChangePassword,
+        passwordUpdatedAt: user.passwordUpdatedAt || "",
         loginAt: sess.loginAt
       };
     } catch (e) {
@@ -282,6 +284,8 @@
       mgmpNama: resolvedMgmpNama,
       foto: foto || "",
       pwdHash: simpleDigest(password),
+      mustChangePassword: false,
+      passwordUpdatedAt: new Date().toISOString().slice(0, 10),
       createdAt: new Date().toISOString().slice(0, 10)
     };
     users.push(newUser);
@@ -337,7 +341,61 @@
     if (patch.aktif !== undefined) u.aktif = !!patch.aktif;
     if (patch.password && String(patch.password).trim().length > 0) {
       u.pwdHash = simpleDigest(patch.password);
+      u.passwordUpdatedAt = new Date().toISOString().slice(0, 10);
+      u.mustChangePassword = patch.mustChangePassword !== undefined ? !!patch.mustChangePassword : false;
     }
+    if (patch.mustChangePassword !== undefined && !patch.password) {
+      u.mustChangePassword = !!patch.mustChangePassword;
+    }
+    saveUsers(users);
+    return { ok: true, user: u };
+  }
+
+  function generateTempPassword() {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let out = "";
+    const rand = (window.crypto && window.crypto.getRandomValues)
+      ? window.crypto.getRandomValues(new Uint8Array(8))
+      : Array.from({ length: 8 }, () => Math.floor(Math.random() * 256));
+    for (let i = 0; i < 8; i++) out += chars[rand[i] % chars.length];
+    return out;
+  }
+
+  function resetUserPassword(id) {
+    const users = loadUsers();
+    const idx = users.findIndex(u => u.id === id);
+    if (idx < 0) return { ok: false, message: "Pengguna tidak ditemukan." };
+    const tempPassword = generateTempPassword();
+    users[idx].pwdHash = simpleDigest(tempPassword);
+    users[idx].mustChangePassword = true;
+    users[idx].passwordUpdatedAt = new Date().toISOString().slice(0, 10);
+    saveUsers(users);
+    return { ok: true, tempPassword, user: users[idx] };
+  }
+
+  function changeOwnPassword(userId, oldPassword, newPassword, confirmPassword) {
+    const users = loadUsers();
+    const idx = users.findIndex(u => u.id === userId);
+    if (idx < 0) return { ok: false, message: "Akun tidak ditemukan." };
+    const u = users[idx];
+    if (!oldPassword || !newPassword) {
+      return { ok: false, message: "Kata sandi lama dan baru wajib diisi." };
+    }
+    if (u.pwdHash !== simpleDigest(oldPassword)) {
+      return { ok: false, message: "Kata sandi lama tidak sesuai." };
+    }
+    if (String(newPassword).length < 4) {
+      return { ok: false, message: "Kata sandi baru minimal 4 karakter." };
+    }
+    if (newPassword !== confirmPassword) {
+      return { ok: false, message: "Konfirmasi kata sandi baru tidak cocok." };
+    }
+    if (oldPassword === newPassword) {
+      return { ok: false, message: "Kata sandi baru harus berbeda dari kata sandi sebelumnya." };
+    }
+    u.pwdHash = simpleDigest(newPassword);
+    u.mustChangePassword = false;
+    u.passwordUpdatedAt = new Date().toISOString().slice(0, 10);
     saveUsers(users);
     return { ok: true, user: u };
   }
@@ -375,6 +433,8 @@
     addUser,
     registerUser,
     updateUser,
+    resetUserPassword,
+    changeOwnPassword,
     deleteUser,
     resetUsersToDefault
   };
