@@ -2559,6 +2559,9 @@
         : u.passwordUpdatedAt
           ? `<span class="badge badge-ok" style="font-size:10.5px;">Diubah ${esc(u.passwordUpdatedAt)}</span>`
           : `<span style="font-size:11.5px;color:var(--ink-muted);">Sandi awal</span>`;
+      const resetReqHtml = (!u.mustChangePassword && u.resetRequestedAt)
+        ? `<div class="cell-sub" style="color:var(--amber);font-weight:600;margin-top:3px;">Minta reset ${esc(u.resetRequestedAt)}</div>`
+        : "";
       return `
         <tr>
           <td>
@@ -2583,7 +2586,7 @@
               ${u.aktif ? "✓ Aktif" : "✗ Nonaktif"}
             </button>
           </td>
-          <td class="center">${pwdStatusHtml}</td>
+          <td class="center">${pwdStatusHtml}${resetReqHtml}</td>
           <td class="center" style="font-size:12px;color:var(--ink-muted);">${esc(u.createdAt || "-")}</td>
           <td class="actions-col">
             <div class="actions-group">
@@ -2941,31 +2944,48 @@
 
   // ==================== LOGIN SCREEN CONTROLLER ====================
   function setAuthScreenMode(mode) {
-    authScreenMode = mode === "register" ? "register" : "login";
+    authScreenMode = mode === "register" ? "register" : mode === "forgot" ? "forgot" : "login";
     const isReg = authScreenMode === "register";
+    const isForgot = authScreenMode === "forgot";
+    const isLogin = authScreenMode === "login";
     const loginForm = document.getElementById("loginForm");
     const regForm = document.getElementById("registerForm");
+    const forgotForm = document.getElementById("forgotForm");
     const roleTabs = document.getElementById("loginRoleTabs");
     const demoBox = document.getElementById("loginDemoBox");
+    const authSwitch = document.getElementById("loginAuthSwitch");
     const titleEl = document.getElementById("loginCardTitle");
     const subEl = document.getElementById("loginCardSubtitle");
     const btnLoginMode = document.getElementById("btnModeLogin");
     const btnRegMode = document.getElementById("btnModeRegister");
     const errEl = document.getElementById("loginError");
     const okEl = document.getElementById("loginSuccess");
+    const forgotRes = document.getElementById("forgotResult");
 
-    if (loginForm) loginForm.style.display = isReg ? "none" : "flex";
+    if (loginForm) loginForm.style.display = isLogin ? "flex" : "none";
     if (regForm) regForm.style.display = isReg ? "flex" : "none";
-    if (roleTabs) roleTabs.style.display = isReg ? "none" : "grid";
-    if (demoBox) demoBox.style.display = isReg ? "none" : "block";
-    if (titleEl) titleEl.textContent = isReg ? "Daftar Akun Baru" : "Masuk ke Aplikasi";
-    if (subEl) subEl.textContent = isReg
-      ? "Buat akun User (Guru) atau Pengawas baru"
-      : "Pilih jenis akun dan masukkan kredensial Anda";
-    if (btnLoginMode) btnLoginMode.classList.toggle("active", !isReg);
+    if (forgotForm) forgotForm.style.display = isForgot ? "flex" : "none";
+    if (roleTabs) roleTabs.style.display = isLogin ? "grid" : "none";
+    if (demoBox) demoBox.style.display = isLogin ? "block" : "none";
+    if (authSwitch) authSwitch.style.display = isForgot ? "none" : "grid";
+    if (titleEl) {
+      titleEl.textContent = isForgot ? "Lupa Kata Sandi" : isReg ? "Daftar Akun Baru" : "Masuk ke Aplikasi";
+    }
+    if (subEl) {
+      subEl.textContent = isForgot
+        ? "Pemulihan akun melalui email pendaftaran awal"
+        : isReg
+          ? "Buat akun User (Guru) atau Pengawas baru"
+          : "Pilih jenis akun dan masukkan kredensial Anda";
+    }
+    if (btnLoginMode) btnLoginMode.classList.toggle("active", isLogin);
     if (btnRegMode) btnRegMode.classList.toggle("active", isReg);
     if (errEl) errEl.style.display = "none";
-    if (okEl && isReg) okEl.style.display = "none";
+    if (okEl && !isLogin) okEl.style.display = "none";
+    if (forgotRes && !isForgot) {
+      forgotRes.style.display = "none";
+      forgotRes.innerHTML = "";
+    }
   }
 
   function setLoginRole(role) {
@@ -4913,9 +4933,118 @@
     const btnModeLogin = document.getElementById("btnModeLogin");
     const btnModeRegister = document.getElementById("btnModeRegister");
     const btnBackToLogin = document.getElementById("btnBackToLogin");
+    const btnForgotPassword = document.getElementById("btnForgotPassword");
+    const btnForgotBack = document.getElementById("btnForgotBack");
     if (btnModeLogin) btnModeLogin.addEventListener("click", () => setAuthScreenMode("login"));
     if (btnModeRegister) btnModeRegister.addEventListener("click", () => setAuthScreenMode("register"));
     if (btnBackToLogin) btnBackToLogin.addEventListener("click", () => setAuthScreenMode("login"));
+    if (btnForgotBack) btnForgotBack.addEventListener("click", () => setAuthScreenMode("login"));
+    if (btnForgotPassword) {
+      btnForgotPassword.addEventListener("click", () => {
+        const curUser = document.getElementById("loginUsername");
+        const forgotInput = document.getElementById("forgotEmail");
+        setAuthScreenMode("forgot");
+        if (forgotInput) {
+          forgotInput.value = curUser ? curUser.value.trim() : "";
+          setTimeout(() => forgotInput.focus(), 40);
+        }
+      });
+    }
+
+    const forgotForm = document.getElementById("forgotForm");
+    if (forgotForm) {
+      forgotForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const errEl = document.getElementById("loginError");
+        const resEl = document.getElementById("forgotResult");
+        const identifier = document.getElementById("forgotEmail").value.trim();
+        const lookup = window.SIAP_AUTH.findAccountForRecovery(identifier);
+        if (!lookup.ok) {
+          if (errEl) {
+            errEl.textContent = lookup.message;
+            errEl.style.display = "block";
+          }
+          if (resEl) resEl.style.display = "none";
+          return;
+        }
+        if (errEl) errEl.style.display = "none";
+        const acct = lookup.account;
+        window.SIAP_AUTH.recordPasswordResetRequest(acct.id);
+
+        const todayStr = new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" });
+        const toEmails = lookup.recipients.map(r => r.email).join(",");
+        const subject = `[SIAP-PAK-SMP] Permintaan Reset Kata Sandi — ${acct.username} (${acct.roleLabel})`;
+        const bodyLines = [
+          "Yth. Master Admin / Ketua MGMP PAK SMP,",
+          "",
+          "Saya mengajukan reset kata sandi sementara untuk akun SIAP-PAK-SMP berikut:",
+          `- Nama Lengkap     : ${acct.nama}`,
+          `- Username         : ${acct.username}`,
+          `- Peran            : ${acct.roleLabel}`,
+          `- Email Terdaftar  : ${acct.email || "(belum diisi)"}`,
+          `- Unit Tugas       : ${acct.sekolah}`,
+          `- Wilayah MGMP     : ${acct.mgmpNama}`,
+          `- Tanggal Ajuan    : ${todayStr}`,
+          "",
+          "Mohon bantuannya untuk melakukan Reset Sandi Sementara di menu Kelola Pengguna.",
+          "Terima kasih."
+        ];
+        const bodyText = bodyLines.join("\n");
+        const mailtoHref = `mailto:${encodeURIComponent(toEmails).replace(/%2C/g, ",")}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyText)}`;
+        const hasRecipients = lookup.recipients.length > 0;
+        const recipientLabel = hasRecipients
+          ? lookup.recipients.map(r => `${esc(r.roleLabel)} (<code>${esc(r.email)}</code>)`).join(", ")
+          : "<em>Belum ada email admin lain yang terdaftar pada browser ini</em>";
+
+        const roleExtraNote = acct.role === "admin" && !hasRecipients
+          ? `<div class="forgot-note-warn"><strong>Khusus Master Admin Tunggal:</strong> Karena tidak ada akun Admin lain di browser ini, jika benar-benar terkunci di mode lokal silakan hubungkan ke <strong>Supabase Auth / Firebase Auth</strong> untuk pemulihan berbasis tautan email resmi (atau reset data demo lokal jika hanya untuk uji coba).</div>`
+          : `<div class="forgot-note">Tanda <strong>Minta reset</strong> telah dicatat untuk <strong>Kelola Pengguna</strong> di perangkat ini. Setelah Admin/Ketua MGMP menekan <em>Reset Sandi Sementara</em>, Anda wajib menggantinya saat login berikutnya.</div>`;
+
+        if (resEl) {
+          resEl.innerHTML = `
+            <div class="forgot-res-head">
+              <span class="badge badge-ok">Akun Ditemukan</span>
+              <span class="badge ${acct.role === "admin" ? "badge-gold" : acct.role === "mgmp" ? "badge-mgmp" : acct.role === "pengawas" ? "badge-pengawas" : "badge-el-1"}">${esc(acct.roleLabel)}</span>
+            </div>
+            <div class="forgot-res-meta">
+              <div><strong>${esc(acct.nama)}</strong> (<code>${esc(acct.username)}</code>)</div>
+              <div>Email terdaftar: <code>${esc(acct.email || "belum diisi")}</code></div>
+              <div>Penerima permintaan: ${recipientLabel}</div>
+            </div>
+            ${!acct.aktif ? `<div class="forgot-note-warn">Akun ini sedang <strong>Nonaktif</strong>. Mintalah Admin/Ketua MGMP mengaktifkan kembali akun Anda.</div>` : ""}
+            ${roleExtraNote}
+            <div class="forgot-res-actions">
+              <a class="btn btn-sm btn-primary" href="${esc(mailtoHref)}" style="text-decoration:none;flex:1;justify-content:center;">
+                Buka Email (Permintaan Reset)
+              </a>
+              <button type="button" class="btn btn-sm" id="btnCopyForgotReq">Salin Teks</button>
+            </div>
+            <div class="forgot-cloud-hint">
+              Untuk <strong>tautan reset otomatis langsung ke email</strong>, aktifkan backend <strong>Supabase Auth</strong> (file <code>schema.sql</code> sudah tersedia) atau <strong>Firebase Auth</strong>.
+            </div>
+          `;
+          resEl.style.display = "flex";
+          const copyReqBtn = document.getElementById("btnCopyForgotReq");
+          if (copyReqBtn) {
+            copyReqBtn.onclick = () => {
+              const fullText = `Kepada: ${toEmails || "(isi email Admin/MGMP)"}\nSubjek: ${subject}\n\n${bodyText}`;
+              const ok = () => {
+                copyReqBtn.textContent = "Tersalin!";
+                showToast("Teks permintaan reset disalin.");
+                setTimeout(() => { if (copyReqBtn) copyReqBtn.textContent = "Salin Teks"; }, 1800);
+              };
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(fullText).then(ok).catch(() => { fallbackCopyText(fullText); ok(); });
+              } else {
+                fallbackCopyText(fullText);
+                ok();
+              }
+            };
+          }
+        }
+        showToast("Permintaan reset dicatat & siap dikirim melalui email.");
+      });
+    }
 
     document.querySelectorAll("#loginRoleTabs .login-role-tab").forEach(tab => {
       tab.addEventListener("click", () => setLoginRole(tab.dataset.loginRole));

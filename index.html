@@ -121,11 +121,36 @@
                 <input type="checkbox" id="loginRemember" checked>
                 <span>Ingat sesi login</span>
               </label>
-              <span class="login-hint-link" id="loginRoleHint">Akses Perangkat Guru</span>
+              <button type="button" class="login-forgot-link" id="btnForgotPassword">Lupa kata sandi?</button>
             </div>
 
             <button type="submit" class="btn btn-primary login-submit" id="loginSubmitBtn">
               Masuk sebagai User (Guru)
+            </button>
+            <div class="login-role-caption" id="loginRoleHint">Akses Perangkat Guru</div>
+          </form>
+
+          <!-- Forgot Password Form (Semua Peran) -->
+          <form id="forgotForm" class="login-form" style="display:none;" novalidate>
+            <div class="callout callout-navy" style="margin-bottom:4px;font-size:12px;padding:10px 12px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <div>
+                Berlaku untuk akun <strong>Guru, Pengawas, Ketua MGMP,</strong> dan <strong>Master Admin</strong>. Karena aplikasi masih berjalan lokal (GitHub Pages / <code>localStorage</code>), tautan reset belum terkirim otomatis ke inbox. Formulir ini memverifikasi email pendaftaran awal dan menyiapkan permintaan reset resmi ke Admin/Ketua MGMP.
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="forgotEmail">Email Pendaftaran Awal atau Username *</label>
+              <div class="login-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+                <input type="text" id="forgotEmail" class="input" placeholder="cth: nama@sekolah.sch.id atau username" autocomplete="email" required>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary login-submit" id="forgotSubmitBtn">
+              Verifikasi &amp; Siapkan Permintaan Reset
+            </button>
+            <div id="forgotResult" class="forgot-result-box" style="display:none;"></div>
+            <button type="button" class="btn btn-sm" id="btnForgotBack" style="width:100%;">
+              ← Kembali ke Halaman Login
             </button>
           </form>
 
@@ -149,7 +174,7 @@
               </div>
             </div>
             <div class="form-field">
-              <label for="regEmail">Email</label>
+              <label for="regEmail">Email Pendaftaran (untuk pemulihan akun)</label>
               <input type="email" id="regEmail" class="input" placeholder="nama@sekolah.sch.id">
             </div>
             <div class="form-field">

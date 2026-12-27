@@ -368,6 +368,7 @@
     const tempPassword = generateTempPassword();
     users[idx].pwdHash = simpleDigest(tempPassword);
     users[idx].mustChangePassword = true;
+    users[idx].resetRequestedAt = "";
     users[idx].passwordUpdatedAt = new Date().toISOString().slice(0, 10);
     saveUsers(users);
     return { ok: true, tempPassword, user: users[idx] };
@@ -395,9 +396,86 @@
     }
     u.pwdHash = simpleDigest(newPassword);
     u.mustChangePassword = false;
+    u.resetRequestedAt = "";
     u.passwordUpdatedAt = new Date().toISOString().slice(0, 10);
     saveUsers(users);
     return { ok: true, user: u };
+  }
+
+  function findAccountForRecovery(identifier) {
+    const clean = String(identifier || "").trim().toLowerCase();
+    if (!clean) {
+      return { ok: false, message: "Masukkan email pendaftaran awal atau username akun Anda." };
+    }
+    const users = loadUsers();
+    const found = users.find(
+      u => (u.email && u.email.toLowerCase() === clean) || u.username.toLowerCase() === clean
+    );
+    if (!found) {
+      return {
+        ok: false,
+        message: "Akun dengan email/username tersebut tidak ditemukan di perangkat ini. Pastikan ejaan sesuai pendaftaran awal (mode lokal menyimpan akun per browser)."
+      };
+    }
+
+    // Collect authorized approver emails (never leak password hashes)
+    const recipients = [];
+    const addRec = (u) => {
+      const em = String(u && u.email || "").trim();
+      if (!em || em.toLowerCase() === String(found.email || "").trim().toLowerCase()) return;
+      if (!recipients.some(r => r.email.toLowerCase() === em.toLowerCase())) {
+        recipients.push({
+          email: em,
+          nama: u.nama,
+          roleLabel: ROLE_LABELS[u.role] || u.role
+        });
+      }
+    };
+
+    if (found.role === "user" || found.role === "pengawas") {
+      users
+        .filter(u => u.aktif && u.role === "mgmp" && u.mgmpId === found.mgmpId && u.id !== found.id)
+        .forEach(addRec);
+      users
+        .filter(u => u.aktif && u.role === "admin" && u.id !== found.id)
+        .forEach(addRec);
+    } else if (found.role === "mgmp") {
+      users
+        .filter(u => u.aktif && u.role === "admin" && u.id !== found.id)
+        .forEach(addRec);
+    } else if (found.role === "admin") {
+      users
+        .filter(u => u.aktif && u.role === "admin" && u.id !== found.id)
+        .forEach(addRec);
+    }
+
+    return {
+      ok: true,
+      account: {
+        id: found.id,
+        username: found.username,
+        nama: found.nama,
+        email: found.email || "",
+        role: found.role,
+        roleLabel: ROLE_LABELS[found.role] || found.role,
+        aktif: !!found.aktif,
+        sekolah: found.sekolah || "-",
+        mgmpId: found.mgmpId || "",
+        mgmpNama: found.mgmpNama || "-",
+        resetRequestedAt: found.resetRequestedAt || ""
+      },
+      recipients
+    };
+  }
+
+  function recordPasswordResetRequest(userId) {
+    const users = loadUsers();
+    const idx = users.findIndex(u => u.id === userId);
+    if (idx < 0) return { ok: false };
+    const today = new Date().toISOString().slice(0, 10);
+    users[idx].resetRequestedAt = today;
+    saveUsers(users);
+    return { ok: true, date: today };
   }
 
   function deleteUser(id) {
@@ -435,6 +513,8 @@
     updateUser,
     resetUserPassword,
     changeOwnPassword,
+    findAccountForRecovery,
+    recordPasswordResetRequest,
     deleteUser,
     resetUsersToDefault
   };
