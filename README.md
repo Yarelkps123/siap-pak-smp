@@ -51,12 +51,34 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 - `index.html` — Kerangka aplikasi, template login, modal & pustaka ekspor
 - `styles.css` — Tema visual responsif, workspace bar, layout editor & gaya cetak
 - `data.js` — Data awal CP, TP, Prota, Prosem, KKTP (Kelas VII–IX) & default layout
-- `auth.js` — Template manajemen akun (`admin`, `user`, `pengawas`) & registrasi lokal
+- `auth.js` — Template manajemen akun lokal (`admin`, `mgmp`, `user`, `pengawas`) & registrasi fallback
+- `supabase-config.js` — Konfigurasi URL & `anon` key proyek Supabase (mode hybrid)
+- `supabase-auth.js` — Integrasi login, registrasi email, **Lupa Password email otomatis**, dan pembaruan profil Supabase Auth
+- `supabase-auth-setup.sql` — Skema trigger `on_auth_user_created`, fungsi helper anti-rekursi, & RLS `profiles` Supabase
 - `modul.js` — Generator Modul Ajar Pembelajaran Mendalam (8 DPL)
 - `importer.js` — Pembaca otomatis file Word (`.docx`/`.doc`) & PDF
 - `exporters.js` — Mesin ekspor `.docx`, `.xlsx` (berrumus) & CSS Layout Editor
 - `schema.sql` — Skema PostgreSQL/Supabase Multi-Tenant + RLS (siap migrasi cloud)
 - `app.js` — Logika utama aplikasi, isolasi workspace, CRUD, matriks Prosem & ekspor
+
+## Mengaktifkan Supabase Auth (Online + Reset Password Email Otomatis)
+Aplikasi ini berjalan dalam **mode hybrid**: tetap normal memakai `localStorage` selama Supabase belum dikonfigurasi, dan otomatis beralih ke **Supabase Auth** begitu `url` dan `anonKey` diisi.
+
+1. Buat proyek gratis di [supabase.com](https://supabase.com).
+2. Buka **SQL Editor** dan jalankan secara berurutan:
+   - [`schema.sql`](./schema.sql)
+   - [`supabase-auth-setup.sql`](./supabase-auth-setup.sql)
+3. Buka **Authentication → URL Configuration**:
+   - **Site URL:** `https://yarelkps123.github.io/siap-pak-smp/`
+   - **Redirect URLs:** `https://yarelkps123.github.io/siap-pak-smp/**`
+4. Buka **Project Settings → API**, salin **Project URL** dan **`anon` (publishable) key** ke [`supabase-config.js`](./supabase-config.js). *(Jangan pernah menaruh `service_role` key di kode browser!)*
+5. Push ulang `supabase-config.js` ke GitHub Pages. Untuk pengiriman email rutin dalam jumlah banyak, pasang SMTP gratis (Brevo / Resend / Gmail App Password) pada **Authentication → SMTP Settings** di Supabase.
+6. Daftar akun pertama melalui tombol **Daftar User Baru**, lalu promosikan menjadi Master Admin lewat SQL Editor:
+   ```sql
+   UPDATE public.profiles
+   SET role = 'admin', mgmp_id = 'all'
+   WHERE lower(email) = lower('email-admin-anda@domain.com');
+   ```
 
 ## Catatan Penggunaan
 - Semua perubahan otomatis tersimpan di `localStorage` browser perangkat Anda. Gunakan **Backup JSON** secara berkala untuk menyimpan arsip atau memindahkan data antar perangkat.

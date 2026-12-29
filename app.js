@@ -107,8 +107,22 @@
     return false;
   }
 
+  function isSupaActive() {
+    return !!(window.SIAP_SUPA && window.SIAP_SUPA.isActive());
+  }
+
+  function getAllUsersList() {
+    if (isSupaActive()) return window.SIAP_SUPA.getCachedUsers();
+    return window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+  }
+
+  function getActiveSessionObj() {
+    if (isSupaActive()) return window.SIAP_SUPA.getSession();
+    return window.SIAP_AUTH ? window.SIAP_AUTH.getSession() : null;
+  }
+
   function getVisibleGurusInScope() {
-    const allUsers = window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+    const allUsers = getAllUsersList();
     const gurus = allUsers.filter(u => u.role === "user");
     if (isAdmin()) return gurus;
     if (isMgmp() && currentSession) {
@@ -2538,7 +2552,8 @@
 
   // ==================== VIEW 9: KELOLA PENGGUNA (MASTER ADMIN & KETUA MGMP) ====================
   function viewUsers() {
-    const allUsers = window.SIAP_AUTH ? window.SIAP_AUTH.loadUsers() : [];
+    const supaOn = isSupaActive();
+    const allUsers = getAllUsersList();
     const users = isAdmin()
       ? allUsers
       : allUsers.filter(u => u.mgmpId === currentSession.mgmpId && (u.role === "user" || u.role === "pengawas" || u.id === currentSession.userId));
@@ -2590,13 +2605,13 @@
           <td class="center" style="font-size:12px;color:var(--ink-muted);">${esc(u.createdAt || "-")}</td>
           <td class="actions-col">
             <div class="actions-group">
-              <button class="btn btn-sm btn-icon" title="Reset Sandi Sementara" data-reset-pwd="${u.id}" ${isSelf ? "disabled" : ""}>
+              <button class="btn btn-sm btn-icon" title="${supaOn ? "Kirim Email Reset Kata Sandi" : "Reset Sandi Sementara"}" data-reset-pwd="${u.id}" ${!supaOn && isSelf ? "disabled" : ""}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
               </button>
               <button class="btn btn-sm btn-icon" title="Edit Pengguna" data-edit-user="${u.id}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
               </button>
-              <button class="btn btn-sm btn-icon btn-danger" title="Hapus Akun" data-del-user="${u.id}" ${isSelf ? "disabled" : ""}>
+              <button class="btn btn-sm btn-icon btn-danger" title="${supaOn ? "Nonaktifkan Akun (Hapus permanen lewat Dashboard Supabase)" : "Hapus Akun"}" data-del-user="${u.id}" ${isSelf ? "disabled" : ""}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
               </button>
             </div>
@@ -2638,12 +2653,17 @@
 
       <div class="toolbar">
         <div class="toolbar-group">
-          ${isAdmin() ? `<button class="btn btn-sm" id="btnResetUsersDemo">Reset Akun Demo</button>` : ""}
+          ${supaOn
+            ? `<span class="badge badge-ok" style="padding:6px 10px;">Supabase Auth Aktif</span>`
+            : (isAdmin() ? `<button class="btn btn-sm" id="btnResetUsersDemo">Reset Akun Demo</button>` : "")}
         </div>
-        <button class="btn btn-primary" id="btnAddUser">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          ${isAdmin() ? "Tambah Pengguna Baru" : "Tambah Guru / Pengawas"}
-        </button>
+        ${supaOn
+          ? `<span style="font-size:12px;color:var(--ink-muted);">Akun baru mendaftar lewat <strong>Daftar User Baru</strong> (verifikasi email), lalu peran diatur di sini.</span>`
+          : `<button class="btn btn-primary" id="btnAddUser">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              ${isAdmin() ? "Tambah Pengguna Baru" : "Tambah Guru / Pengawas"}
+            </button>`
+        }
       </div>
 
       <div class="card">
@@ -2740,7 +2760,7 @@
       `
     );
     document.getElementById("modalCancel").onclick = closeModal;
-    document.getElementById("modalSave").onclick = () => {
+    document.getElementById("modalSave").onclick = async () => {
       const form = document.getElementById("userForm");
       if (!form.reportValidity()) return;
       const fd = new FormData(form);
@@ -2758,24 +2778,40 @@
         mgmpId: isMgmp() ? currentSession.mgmpId : undefined,
         password: fd.get("password")
       };
-      const res = isEdit
-        ? window.SIAP_AUTH.updateUser(u.id, payload)
-        : window.SIAP_AUTH.addUser(payload);
+      const res = isSupaActive()
+        ? (isEdit ? await window.SIAP_SUPA.updateProfile(u.id, payload) : { ok: false, message: "Pada mode Supabase Auth, pengguna baru mendaftar melalui formulir Daftar User Baru." })
+        : (isEdit ? window.SIAP_AUTH.updateUser(u.id, payload) : window.SIAP_AUTH.addUser(payload));
       if (!res.ok) {
         alert(res.message);
         return;
       }
       if (isEdit && currentSession && currentSession.userId === u.id) {
-        currentSession = window.SIAP_AUTH.getSession();
+        currentSession = getActiveSessionObj();
       }
-      showToast(isEdit ? `Akun "${res.user.username}" diperbarui.` : `Akun "${res.user.username}" berhasil dibuat.`);
+      showToast(isEdit ? `Akun "${(res.user && res.user.username) || u.username}" diperbarui.` : `Akun "${res.user.username}" berhasil dibuat.`);
       closeModal();
       renderCurrentPage();
     };
   }
 
-  function openResetPasswordModal(u) {
+  async function openResetPasswordModal(u) {
     if (!u) return;
+    if (isSupaActive()) {
+      if (!u.email) {
+        alert("Akun ini belum memiliki alamat email.");
+        return;
+      }
+      if (!confirm(`Kirim email tautan atur ulang kata sandi resmi ke "${u.email}" (${u.nama})?`)) {
+        return;
+      }
+      const res = await window.SIAP_SUPA.requestPasswordReset(u.email);
+      if (!res.ok) {
+        alert(res.message);
+        return;
+      }
+      showToast(`Email reset kata sandi dikirim ke ${u.email}.`);
+      return;
+    }
     if (!confirm(`Reset kata sandi akun "${u.username}" (${u.nama})?\n\nKata sandi lama tidak lagi berlaku dan pengguna wajib mengganti kata sandi sementara saat login berikutnya.`)) {
       return;
     }
@@ -2890,8 +2926,9 @@
 
     const logoutForcedBtn = document.getElementById("chgPwdLogout");
     if (logoutForcedBtn) {
-      logoutForcedBtn.onclick = () => {
-        window.SIAP_AUTH.logout();
+      logoutForcedBtn.onclick = async () => {
+        if (isSupaActive()) await window.SIAP_SUPA.logout();
+        else window.SIAP_AUTH.logout();
         currentSession = null;
         ui.page = "dashboard";
         closeModal(true);
@@ -2900,14 +2937,16 @@
       };
     }
 
-    const doSubmit = () => {
+    const doSubmit = async () => {
       const form = document.getElementById("chgPwdForm");
       if (!form || !form.reportValidity()) return;
       const oldPwd = document.getElementById("chgOldPwd").value;
       const newPwd = document.getElementById("chgNewPwd").value;
       const confirmPwd = document.getElementById("chgConfirmPwd").value;
       const errEl = document.getElementById("chgPwdError");
-      const res = window.SIAP_AUTH.changeOwnPassword(currentSession.userId, oldPwd, newPwd, confirmPwd);
+      const res = isSupaActive()
+        ? await window.SIAP_SUPA.changeOwnPassword(oldPwd, newPwd, confirmPwd)
+        : window.SIAP_AUTH.changeOwnPassword(currentSession.userId, oldPwd, newPwd, confirmPwd);
       if (!res.ok) {
         if (errEl) {
           errEl.textContent = res.message;
@@ -2918,7 +2957,7 @@
         return;
       }
       modalLocked = false;
-      currentSession = window.SIAP_AUTH.getSession();
+      currentSession = getActiveSessionObj();
       closeModal(true);
       showToast("Kata sandi Anda berhasil diperbarui.");
       if (typeof onComplete === "function") {
@@ -2939,6 +2978,67 @@
     setTimeout(() => {
       const oldInput = document.getElementById("chgOldPwd");
       if (oldInput) oldInput.focus();
+    }, 60);
+  }
+
+  function openSupabaseRecoveryModal() {
+    modalLocked = true;
+    openModal(
+      "Atur Ulang Kata Sandi (Link Email Terverifikasi)",
+      `
+        <div class="callout callout-navy" style="margin-bottom:14px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <div>
+            Tautan pemulihan dari email Anda telah diverifikasi oleh <strong>Supabase Auth</strong>. Silakan buat kata sandi baru minimal <strong>6 karakter</strong>.
+          </div>
+        </div>
+        <div id="recPwdError" class="login-error" style="display:none;margin-bottom:12px;"></div>
+        <form id="recPwdForm" class="form-grid">
+          <div class="form-field full">
+            <label>Kata Sandi Baru *</label>
+            <input type="password" class="input" id="recNewPwd" required minlength="6" autocomplete="new-password" placeholder="Minimal 6 karakter">
+          </div>
+          <div class="form-field full">
+            <label>Konfirmasi Kata Sandi Baru *</label>
+            <input type="password" class="input" id="recConfirmPwd" required minlength="6" autocomplete="new-password" placeholder="Ulangi kata sandi baru">
+          </div>
+        </form>
+      `,
+      `<button class="btn btn-primary" id="recPwdSave">Simpan Kata Sandi Baru</button>`
+    );
+    const closeBtn = document.getElementById("modalCloseBtn");
+    if (closeBtn) closeBtn.style.visibility = "hidden";
+
+    const submitRec = async () => {
+      const form = document.getElementById("recPwdForm");
+      if (!form || !form.reportValidity()) return;
+      const np = document.getElementById("recNewPwd").value;
+      const cp = document.getElementById("recConfirmPwd").value;
+      const errEl = document.getElementById("recPwdError");
+      const res = await window.SIAP_SUPA.completePasswordRecovery(np, cp);
+      if (!res.ok) {
+        if (errEl) {
+          errEl.textContent = res.message;
+          errEl.style.display = "block";
+        }
+        return;
+      }
+      modalLocked = false;
+      closeModal(true);
+      showToast("Kata sandi berhasil diperbarui! Selamat datang kembali.");
+      if (res.session) {
+        enterApp(res.session);
+      } else {
+        showLoginScreen();
+      }
+    };
+    const recForm = document.getElementById("recPwdForm");
+    if (recForm) recForm.addEventListener("submit", (e) => { e.preventDefault(); submitRec(); });
+    const recBtn = document.getElementById("recPwdSave");
+    if (recBtn) recBtn.onclick = submitRec;
+    setTimeout(() => {
+      const inp = document.getElementById("recNewPwd");
+      if (inp) inp.focus();
     }, 60);
   }
 
@@ -2966,7 +3066,7 @@
     if (regForm) regForm.style.display = isReg ? "flex" : "none";
     if (forgotForm) forgotForm.style.display = isForgot ? "flex" : "none";
     if (roleTabs) roleTabs.style.display = isLogin ? "grid" : "none";
-    if (demoBox) demoBox.style.display = isLogin ? "block" : "none";
+    if (demoBox) demoBox.style.display = (isLogin && !isSupaActive()) ? "block" : "none";
     if (authSwitch) authSwitch.style.display = isForgot ? "none" : "grid";
     if (titleEl) {
       titleEl.textContent = isForgot ? "Lupa Kata Sandi" : isReg ? "Daftar Akun Baru" : "Masuk ke Aplikasi";
@@ -3018,8 +3118,30 @@
     if (errEl) errEl.style.display = "none";
   }
 
+  function syncAuthProviderUI() {
+    const supaOn = isSupaActive();
+    const pill = document.getElementById("authProviderPill");
+    if (pill) {
+      pill.textContent = supaOn ? "Mode Online • Supabase Auth" : "Mode Lokal (localStorage)";
+      pill.classList.toggle("is-online", supaOn);
+    }
+    const forgotCallout = document.getElementById("forgotCalloutText");
+    const forgotBtn = document.getElementById("forgotSubmitBtn");
+    if (forgotCallout && supaOn) {
+      forgotCallout.innerHTML = 'Berlaku untuk akun <strong>Guru, Pengawas, Ketua MGMP,</strong> dan <strong>Master Admin</strong>. Sistem <strong>Supabase Auth</strong> akan mengirim <strong>tautan atur ulang kata sandi resmi</strong> langsung ke kotak masuk email pendaftaran awal Anda.';
+    }
+    if (forgotBtn && supaOn) {
+      forgotBtn.textContent = "Kirim Tautan Reset ke Email";
+    }
+    const regPwd = document.getElementById("regPassword");
+    const regConf = document.getElementById("regConfirm");
+    if (supaOn && regPwd) regPwd.placeholder = "min. 6 karakter";
+    if (supaOn && regConf) regConf.placeholder = "min. 6 karakter";
+  }
+
   function showLoginScreen() {
     syncBrandLogos();
+    syncAuthProviderUI();
     document.body.classList.remove("pengawas-mode", "pengawas-blurred");
     const loginScreen = document.getElementById("loginScreen");
     const appShell = document.getElementById("appShell");
@@ -4431,10 +4553,11 @@
     }
     const btnRemPhoto = document.getElementById("btnRemoveUserPhoto");
     if (btnRemPhoto) {
-      btnRemPhoto.onclick = () => {
+      btnRemPhoto.onclick = async () => {
         if (!currentSession) return;
-        window.SIAP_AUTH.updateUser(currentSession.userId, { foto: "" });
-        currentSession = window.SIAP_AUTH.getSession();
+        if (isSupaActive()) await window.SIAP_SUPA.updateProfile(currentSession.userId, { foto: "" });
+        else window.SIAP_AUTH.updateUser(currentSession.userId, { foto: "" });
+        currentSession = getActiveSessionObj();
         showToast("Foto pengguna dihapus.");
         renderCurrentPage();
       };
@@ -4498,9 +4621,9 @@
 
     document.querySelectorAll("[data-reset-pwd]").forEach(btn => {
       btn.onclick = () => {
-        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.resetPwd);
+        const u = getAllUsersList().find(x => x.id === btn.dataset.resetPwd);
         if (!isUserInAdminOrMgmpScope(u)) return;
-        if (currentSession && currentSession.userId === u.id) {
+        if (currentSession && currentSession.userId === u.id && !isSupaActive()) {
           openChangeOwnPasswordModal(false);
           return;
         }
@@ -4510,29 +4633,42 @@
 
     document.querySelectorAll("[data-edit-user]").forEach(btn => {
       btn.onclick = () => {
-        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.editUser);
+        const u = getAllUsersList().find(x => x.id === btn.dataset.editUser);
         if (isUserInAdminOrMgmpScope(u)) openUserModal(u);
       };
     });
 
     document.querySelectorAll("[data-toggle-user]").forEach(btn => {
-      btn.onclick = () => {
-        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.toggleUser);
+      btn.onclick = async () => {
+        const u = getAllUsersList().find(x => x.id === btn.dataset.toggleUser);
         if (!isUserInAdminOrMgmpScope(u)) return;
         if (currentSession && currentSession.userId === u.id && u.aktif) {
           alert("Tidak dapat menonaktifkan akun yang sedang Anda gunakan.");
           return;
         }
-        window.SIAP_AUTH.updateUser(u.id, { aktif: !u.aktif });
+        if (isSupaActive()) {
+          const r = await window.SIAP_SUPA.updateProfile(u.id, { aktif: !u.aktif });
+          if (!r.ok) { alert(r.message); return; }
+        } else {
+          window.SIAP_AUTH.updateUser(u.id, { aktif: !u.aktif });
+        }
         showToast(`Status akun "${u.username}" diubah.`);
         renderCurrentPage();
       };
     });
 
     document.querySelectorAll("[data-del-user]").forEach(btn => {
-      btn.onclick = () => {
-        const u = window.SIAP_AUTH.loadUsers().find(x => x.id === btn.dataset.delUser);
+      btn.onclick = async () => {
+        const u = getAllUsersList().find(x => x.id === btn.dataset.delUser);
         if (!isUserInAdminOrMgmpScope(u)) return;
+        if (isSupaActive()) {
+          if (!confirm(`Mode Supabase Auth: Nonaktifkan akun "${u.username}" (${u.nama})?\n(Penghapusan permanen auth.users dilakukan dari Dashboard Supabase.)`)) return;
+          const r = await window.SIAP_SUPA.updateProfile(u.id, { aktif: false });
+          if (!r.ok) { alert(r.message); return; }
+          showToast(`Akun "${u.username}" dinonaktifkan.`);
+          renderCurrentPage();
+          return;
+        }
         if (!confirm(`Hapus akun "${u.username}" (${u.nama})?`)) return;
         const res = window.SIAP_AUTH.deleteUser(u.id);
         if (!res.ok) {
@@ -4800,13 +4936,15 @@
           file,
           256,
           true,
-          (dataUrl) => {
-            const res = window.SIAP_AUTH.updateUser(currentSession.userId, { foto: dataUrl });
+          async (dataUrl) => {
+            const res = isSupaActive()
+              ? await window.SIAP_SUPA.updateProfile(currentSession.userId, { foto: dataUrl })
+              : window.SIAP_AUTH.updateUser(currentSession.userId, { foto: dataUrl });
             if (!res.ok) {
               alert(res.message);
               return;
             }
-            currentSession = window.SIAP_AUTH.getSession();
+            currentSession = getActiveSessionObj();
             showToast("Foto pengguna berhasil diperbarui.");
             renderCurrentPage();
           },
@@ -4953,11 +5091,40 @@
 
     const forgotForm = document.getElementById("forgotForm");
     if (forgotForm) {
-      forgotForm.addEventListener("submit", (e) => {
+      forgotForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const errEl = document.getElementById("loginError");
         const resEl = document.getElementById("forgotResult");
         const identifier = document.getElementById("forgotEmail").value.trim();
+
+        // Mode Online: Supabase Auth (kirim tautan reset resmi ke inbox email)
+        if (isSupaActive()) {
+          const btn = document.getElementById("forgotSubmitBtn");
+          if (btn) { btn.disabled = true; btn.textContent = "Mengirim tautan..."; }
+          const res = await window.SIAP_SUPA.requestPasswordReset(identifier);
+          if (btn) { btn.disabled = false; btn.textContent = "Kirim Tautan Reset ke Email"; }
+          if (!res.ok) {
+            if (errEl) { errEl.textContent = res.message; errEl.style.display = "block"; }
+            if (resEl) resEl.style.display = "none";
+            return;
+          }
+          if (errEl) errEl.style.display = "none";
+          if (resEl) {
+            resEl.innerHTML = `
+              <div class="forgot-res-head">
+                <span class="badge badge-ok">Email Terkirim</span>
+                <span class="badge badge-el-1">Supabase Auth</span>
+              </div>
+              <div class="forgot-note">${esc(res.message)}</div>
+              <div class="forgot-cloud-hint">Klik tautan di dalam email tersebut untuk langsung membuka halaman <strong>Atur Ulang Kata Sandi Baru</strong> di aplikasi ini.</div>
+            `;
+            resEl.style.display = "flex";
+          }
+          showToast("Tautan reset kata sandi telah dikirim ke email Anda.");
+          return;
+        }
+
+        // Mode Lokal: localStorage fallback (mailto request + tanda Minta reset)
         const lookup = window.SIAP_AUTH.findAccountForRecovery(identifier);
         if (!lookup.ok) {
           if (errEl) {
@@ -5100,7 +5267,7 @@
 
     const registerForm = document.getElementById("registerForm");
     if (registerForm) {
-      registerForm.addEventListener("submit", (e) => {
+      registerForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const errEl = document.getElementById("loginError");
         const okEl = document.getElementById("loginSuccess");
@@ -5114,9 +5281,12 @@
         const password = document.getElementById("regPassword").value;
         const confirmPassword = document.getElementById("regConfirm").value;
 
-        const res = window.SIAP_AUTH.registerUser({
-          username, nama, email, sekolah, mgmpNama, password, confirmPassword, role
-        });
+        const regBtn = document.getElementById("regSubmitBtn");
+        if (isSupaActive() && regBtn) { regBtn.disabled = true; regBtn.textContent = "Mendaftarkan..."; }
+        const res = isSupaActive()
+          ? await window.SIAP_SUPA.register({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role })
+          : window.SIAP_AUTH.registerUser({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role });
+        if (isSupaActive() && regBtn) { regBtn.disabled = false; regBtn.textContent = "Daftar Akun Baru"; }
         if (!res.ok) {
           errEl.textContent = res.message;
           errEl.style.display = "block";
@@ -5127,10 +5297,10 @@
         registerForm.reset();
         setAuthScreenMode("login");
         setLoginRole(res.user.role);
-        document.getElementById("loginUsername").value = res.user.username;
+        document.getElementById("loginUsername").value = isSupaActive() ? res.user.email : res.user.username;
         document.getElementById("loginPassword").value = "";
         if (okEl) {
-          okEl.textContent = `Pendaftaran berhasil! Silakan masuk dengan username "${res.user.username}" dan kata sandi yang baru dibuat.`;
+          okEl.textContent = res.message || `Pendaftaran berhasil! Silakan masuk dengan username "${res.user.username}" dan kata sandi yang baru dibuat.`;
           okEl.style.display = "block";
         }
         showToast(`Akun "${res.user.username}" berhasil didaftarkan!`);
@@ -5139,7 +5309,7 @@
 
     const loginForm = document.getElementById("loginForm");
     if (loginForm) {
-      loginForm.addEventListener("submit", (e) => {
+      loginForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const u = document.getElementById("loginUsername").value;
         const p = document.getElementById("loginPassword").value;
@@ -5147,7 +5317,13 @@
         const errEl = document.getElementById("loginError");
         const okEl = document.getElementById("loginSuccess");
         if (okEl) okEl.style.display = "none";
-        const res = window.SIAP_AUTH.login(u, p, selectedLoginRole, remember);
+        const submitBtn = document.getElementById("loginSubmitBtn");
+        const prevTxt = submitBtn ? submitBtn.textContent : "";
+        if (isSupaActive() && submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Memverifikasi..."; }
+        const res = isSupaActive()
+          ? await window.SIAP_SUPA.login(u, p, selectedLoginRole)
+          : window.SIAP_AUTH.login(u, p, selectedLoginRole, remember);
+        if (isSupaActive() && submitBtn) { submitBtn.disabled = false; submitBtn.textContent = prevTxt; }
         if (!res.ok) {
           errEl.textContent = res.message;
           errEl.style.display = "block";
@@ -5167,8 +5343,9 @@
 
     const logoutBtn = document.getElementById("btnLogout");
     if (logoutBtn) {
-      logoutBtn.addEventListener("click", () => {
-        window.SIAP_AUTH.logout();
+      logoutBtn.addEventListener("click", async () => {
+        if (isSupaActive()) await window.SIAP_SUPA.logout();
+        else window.SIAP_AUTH.logout();
         currentSession = null;
         ui.page = "dashboard";
         closeModal(true);
@@ -5177,12 +5354,32 @@
       });
     }
 
-    // Check existing login session
-    const savedSession = window.SIAP_AUTH ? window.SIAP_AUTH.getSession() : null;
-    if (savedSession) {
-      enterApp(savedSession);
+    // Check existing login session (Supabase Auth hybrid or localStorage fallback)
+    if (isSupaActive()) {
+      window.SIAP_SUPA.init({
+        onPasswordRecovery: () => {
+          openSupabaseRecoveryModal();
+        }
+      }).then((boot) => {
+        if (boot.recovery) {
+          showLoginScreen();
+          openSupabaseRecoveryModal();
+        } else if (boot.session) {
+          enterApp(boot.session);
+        } else {
+          showLoginScreen();
+        }
+      }).catch((err) => {
+        console.warn("Supabase init error:", err);
+        showLoginScreen();
+      });
     } else {
-      showLoginScreen();
+      const savedSession = window.SIAP_AUTH ? window.SIAP_AUTH.getSession() : null;
+      if (savedSession) {
+        enterApp(savedSession);
+      } else {
+        showLoginScreen();
+      }
     }
   }
 
