@@ -1,23 +1,42 @@
 -- ============================================================
--- SIAP-PAK-SMP — Setup Supabase Auth, Profil & RLS Anti-Rekursi
--- Jalankan di Supabase Dashboard -> SQL Editor (setelah schema.sql)
+-- SIAP-PAK-SMP — Setup Lengkap Supabase Auth, Private Helpers,
+-- Row Level Security (13 Tabel), Index RLS & Audit Log
+-- Jalankan di Supabase Dashboard -> SQL Editor (SETELAH schema.sql)
 -- Aman dijalankan ulang (idempotent).
 -- ============================================================
 
--- 1. Pastikan unit MGMP default & opsi 'all' (untuk Master Admin) tersedia
+-- ------------------------------------------------------------
+-- 1. Schema Privat (TIDAK terekspos ke PostgREST / Data API)
+-- ------------------------------------------------------------
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated;
+
+-- ------------------------------------------------------------
+-- 2. Pastikan data master unit MGMP & kolom pendukung tersedia
+-- ------------------------------------------------------------
 INSERT INTO public.mgmp_units (id, nama)
 VALUES
   ('all', 'Semua Wilayah MGMP'),
   ('mgmp-kapuas', 'MGMP PAK SMP Kab. Kapuas')
 ON CONFLICT (id) DO NOTHING;
 
--- 2. Pastikan kolom pendukung status sandi ada pada public.profiles
 ALTER TABLE public.profiles
   ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS password_updated_at DATE,
   ADD COLUMN IF NOT EXISTS reset_requested_at DATE;
 
--- 3. Hubungkan profiles.id ke auth.users(id) bila belum ada FK
+-- Tabel Audit Log (append-only, hanya ditulis oleh Edge Function / service_role)
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id BIGSERIAL PRIMARY KEY,
+  actor_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  action TEXT NOT NULL,
+  target_id UUID,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Hubungkan profiles.id ke auth.users(id) bila belum ada FK
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -29,56 +48,164 @@ BEGIN
   END IF;
 EXCEPTION
   WHEN others THEN
-    RAISE NOTICE 'Lewati penambahan FK profiles_id_auth_users_fkey: %', SQLERRM;
+    RAISE NOTICE 'Lewati FK profiles_id_auth_users_fkey: %', SQLERRM;
 END $$;
 
--- 4. Fungsi helper SECURITY DEFINER (mencegah infinite recursion pada RLS profiles)
-CREATE OR REPLACE FUNCTION public.current_user_role()
-RETURNS TEXT
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = public
-AS $$
-  SELECT role FROM public.profiles WHERE id = auth.uid() AND aktif = TRUE LIMIT 1;
-$$;
+-- ------------------------------------------------------------
+-- 3. Hapus fungsi RPC publik lama yang berisiko enumerasi email
+--    (Lookup username saat login & reset kini dipindah ke Edge Function)
+-- ------------------------------------------------------------
+DROP FUNCTION IF EXISTS public.resolve_email_by_username(TEXT);
+DROP FUNCTION IF EXISTS public.current_user_role();
+DROP FUNCTION IF EXISTS public.current_user_mgmp();
 
-CREATE OR REPLACE FUNCTION public.current_user_mgmp()
-RETURNS TEXT
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = public
-AS $$
-  SELECT mgmp_id FROM public.profiles WHERE id = auth.uid() AND aktif = TRUE LIMIT 1;
-$$;
+-- ------------------------------------------------------------
+-- 4. Index Kolom RLS & Foreign Key (Wajib agar RLS cepat)
+-- ------------------------------------------------------------
+CREATE INDEX IF NOT EXISTS idx_profiles_role_aktif ON public.profiles (role, aktif);
+CREATE INDEX IF NOT EXISTS idx_profiles_mgmp_id ON public.profiles (mgmp_id);
+CREATE INDEX IF NOT EXISTS idx_workspaces_owner_id ON public.workspaces (owner_id);
+CREATE INDEX IF NOT EXISTS idx_workspaces_mgmp_id ON public.workspaces (mgmp_id);
+CREATE INDEX IF NOT EXISTS idx_workspaces_is_master ON public.workspaces (is_master) WHERE is_master = TRUE;
+CREATE INDEX IF NOT EXISTS idx_cp_elements_workspace_id ON public.cp_elements (workspace_id);
+CREATE INDEX IF NOT EXISTS idx_cp_subelements_element_id ON public.cp_subelements (element_id);
+CREATE INDEX IF NOT EXISTS idx_tp_items_workspace_grade ON public.tp_items (workspace_id, grade, semester);
+CREATE INDEX IF NOT EXISTS idx_prosem_week_status_ws ON public.prosem_week_status (workspace_id, grade, semester);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON public.audit_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id ON public.audit_logs (actor_id);
 
--- 5. Helper lookup email dari username saat login (untuk form Login Username/Email)
--- Hanya mengembalikan email apabila username cocok dan akun aktif.
-CREATE OR REPLACE FUNCTION public.resolve_email_by_username(p_username TEXT)
+-- ------------------------------------------------------------
+-- 5. Fungsi Helper SECURITY DEFINER di Schema `private`
+--    - Tidak dapat dipanggil langsung oleh `anon` / API publik
+--    - Menggunakan SET search_path = '' dan nama tabel fully-qualified
+--    - Selalu memeriksa (SELECT auth.uid())
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.current_user_role()
 RETURNS TEXT
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
-  SELECT email
-  FROM public.profiles
-  WHERE lower(username) = lower(trim(p_username))
-    AND aktif = TRUE
+  SELECT p.role
+  FROM public.profiles p
+  WHERE p.id = (SELECT auth.uid())
+    AND p.aktif = TRUE
   LIMIT 1;
 $$;
 
-GRANT EXECUTE ON FUNCTION public.resolve_email_by_username(TEXT) TO anon, authenticated;
+CREATE OR REPLACE FUNCTION private.current_user_mgmp()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT p.mgmp_id
+  FROM public.profiles p
+  WHERE p.id = (SELECT auth.uid())
+    AND p.aktif = TRUE
+  LIMIT 1;
+$$;
 
--- 6. Trigger otomatis membuat baris public.profiles saat user daftar lewat Supabase Auth
--- Keamanan: pendaftaran mandiri HANYA diizinkan sebagai 'user' atau 'pengawas'
--- (tidak pernah bisa mendaftar sendiri sebagai 'admin' atau 'mgmp').
-CREATE OR REPLACE FUNCTION public.handle_new_user()
+CREATE OR REPLACE FUNCTION private.can_read_workspace(p_workspace_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.workspaces w
+    JOIN public.profiles p ON p.id = (SELECT auth.uid()) AND p.aktif = TRUE
+    WHERE w.id = p_workspace_id
+      AND (
+        w.is_master = TRUE
+        OR w.owner_id = (SELECT auth.uid())
+        OR p.role = 'admin'
+        OR (
+          p.role IN ('mgmp', 'pengawas')
+          AND (p.mgmp_id = w.mgmp_id OR p.mgmp_id = 'all' OR p.mgmp_id IS NULL)
+        )
+      )
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION private.can_edit_workspace(p_workspace_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.workspaces w
+    JOIN public.profiles p ON p.id = (SELECT auth.uid()) AND p.aktif = TRUE
+    WHERE w.id = p_workspace_id
+      AND (
+        (w.owner_id = (SELECT auth.uid()) AND w.is_master = FALSE AND p.role IN ('user', 'mgmp'))
+        OR (w.is_master = TRUE AND p.role = 'admin')
+      )
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION private.can_read_tp(p_tp_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tp_items t
+    WHERE t.id = p_tp_id
+      AND private.can_read_workspace(t.workspace_id)
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION private.can_edit_tp(p_tp_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tp_items t
+    WHERE t.id = p_tp_id
+      AND private.can_edit_workspace(t.workspace_id)
+  );
+$$;
+
+-- Cabut eksekusi dari PUBLIC & anon; izinkan hanya authenticated (untuk evaluasi RLS)
+REVOKE ALL ON FUNCTION private.current_user_role() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.current_user_mgmp() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.can_read_workspace(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.can_edit_workspace(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.can_read_tp(UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.can_edit_tp(UUID) FROM PUBLIC, anon;
+
+GRANT EXECUTE ON FUNCTION private.current_user_role() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.current_user_mgmp() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.can_read_workspace(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION private.can_edit_workspace(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION private.can_read_tp(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION private.can_edit_tp(UUID) TO authenticated;
+
+-- ------------------------------------------------------------
+-- 6. Trigger Pembuatan Profil Otomatis & Perlindungan Kolom Sensitif
+--    Pendaftaran mandiri HANYA diizinkan sebagai 'user' atau 'pengawas'.
+--    Perubahan role / aktif / mgmp_id / hapus akun HANYA lewat Edge Function (service_role).
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_raw_role TEXT := COALESCE(NEW.raw_user_meta_data->>'role', 'user');
@@ -90,7 +217,6 @@ DECLARE
   v_mgmp_id TEXT;
   v_sekolah TEXT := COALESCE(trim(NEW.raw_user_meta_data->>'sekolah'), '');
 BEGIN
-  -- Pastikan username unik
   v_username := CASE
     WHEN length(v_base_user) < 3 THEN 'user-' || substr(NEW.id::text, 1, 6)
     WHEN EXISTS (SELECT 1 FROM public.profiles WHERE lower(username) = v_base_user)
@@ -98,10 +224,8 @@ BEGIN
     ELSE v_base_user
   END;
 
-  -- Slug wilayah MGMP dan pastikan barisnya ada di mgmp_units
-  v_mgmp_id := regexp_replace(lower(v_mgmp_nama), '[^a-z0-9]+', '-', 'g');
-  v_mgmp_id := trim(both '-' from v_mgmp_id);
-  IF v_mgmp_id = '' THEN
+  v_mgmp_id := trim(both '-' from regexp_replace(lower(v_mgmp_nama), '[^a-z0-9]+', '-', 'g'));
+  IF v_mgmp_id = '' OR v_mgmp_id = 'all' THEN
     v_mgmp_id := 'mgmp-kapuas';
   ELSIF left(v_mgmp_id, 5) <> 'mgmp-' THEN
     v_mgmp_id := 'mgmp-' || v_mgmp_id;
@@ -115,15 +239,7 @@ BEGIN
     id, username, nama_lengkap, email, role, mgmp_id, unit_tugas, aktif, password_updated_at
   )
   VALUES (
-    NEW.id,
-    v_username,
-    v_nama,
-    NEW.email,
-    v_safe_role,
-    v_mgmp_id,
-    v_sekolah,
-    TRUE,
-    CURRENT_DATE
+    NEW.id, v_username, v_nama, NEW.email, v_safe_role, v_mgmp_id, v_sekolah, TRUE, CURRENT_DATE
   )
   ON CONFLICT (id) DO NOTHING;
 
@@ -135,14 +251,13 @@ DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW
-  EXECUTE FUNCTION public.handle_new_user();
+  EXECUTE FUNCTION private.handle_new_user();
 
--- 7. Sinkronisasi email jika pengguna mengganti email di auth.users
-CREATE OR REPLACE FUNCTION public.handle_user_email_updated()
+CREATE OR REPLACE FUNCTION private.handle_user_email_updated()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 BEGIN
   IF NEW.email IS DISTINCT FROM OLD.email THEN
@@ -156,80 +271,453 @@ DROP TRIGGER IF EXISTS on_auth_user_email_updated ON auth.users;
 CREATE TRIGGER on_auth_user_email_updated
   AFTER UPDATE OF email ON auth.users
   FOR EACH ROW
-  EXECUTE FUNCTION public.handle_user_email_updated();
+  EXECUTE FUNCTION private.handle_user_email_updated();
 
--- 8. Row-Level Security (RLS) pada public.profiles & public.mgmp_units
+-- Cegah klien (bahkan jika mengutak-atik API) mengubah kolom sensitif profiles
+CREATE OR REPLACE FUNCTION private.protect_profile_columns()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  -- Hanya service_role / postgres (server Edge Function atau SQL Editor) boleh mengubah kolom sensitif
+  IF COALESCE(NULLIF(current_setting('request.jwt.claims', TRUE), '')::jsonb->>'role', current_setting('request.jwt.claim.role', TRUE), '') IS DISTINCT FROM 'service_role'
+     AND session_user NOT IN ('postgres', 'supabase_admin') THEN
+    IF NEW.id IS DISTINCT FROM OLD.id THEN
+      RAISE EXCEPTION 'Kolom id tidak dapat diubah.';
+    END IF;
+    IF NEW.role IS DISTINCT FROM OLD.role THEN
+      RAISE EXCEPTION 'Perubahan peran (role) hanya dapat dilakukan melalui server (Edge Function).';
+    END IF;
+    IF NEW.aktif IS DISTINCT FROM OLD.aktif THEN
+      RAISE EXCEPTION 'Perubahan status aktif hanya dapat dilakukan melalui server (Edge Function).';
+    END IF;
+    IF NEW.mgmp_id IS DISTINCT FROM OLD.mgmp_id THEN
+      RAISE EXCEPTION 'Perubahan wilayah MGMP hanya dapat dilakukan melalui server (Edge Function).';
+    END IF;
+    IF NEW.email IS DISTINCT FROM OLD.email THEN
+      RAISE EXCEPTION 'Perubahan email harus melalui verifikasi Supabase Auth.';
+    END IF;
+    IF NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Kolom created_at tidak dapat diubah.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_profile_columns ON public.profiles;
+CREATE TRIGGER trg_protect_profile_columns
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW
+  EXECUTE FUNCTION private.protect_profile_columns();
+
+-- ------------------------------------------------------------
+-- 7. Hak Akses Schema & Kolom (Principle of Least Privilege)
+-- ------------------------------------------------------------
+REVOKE ALL ON TABLE public.app_settings FROM anon, authenticated;
+GRANT SELECT (id, app_name, logo_aplikasi_url) ON TABLE public.app_settings TO anon, authenticated;
+GRANT INSERT, UPDATE, DELETE ON TABLE public.app_settings TO authenticated;
+
+REVOKE ALL ON TABLE public.audit_logs FROM anon, authenticated;
+GRANT SELECT ON TABLE public.audit_logs TO authenticated;
+
+REVOKE ALL ON TABLE public.mgmp_units FROM anon;
+REVOKE ALL ON TABLE public.profiles FROM anon;
+REVOKE ALL ON TABLE public.workspaces FROM anon;
+REVOKE ALL ON TABLE public.cp_general FROM anon;
+REVOKE ALL ON TABLE public.cp_elements FROM anon;
+REVOKE ALL ON TABLE public.cp_subelements FROM anon;
+REVOKE ALL ON TABLE public.tp_items FROM anon;
+REVOKE ALL ON TABLE public.kktp_items FROM anon;
+REVOKE ALL ON TABLE public.prosem_week_status FROM anon;
+REVOKE ALL ON TABLE public.prosem_allocations FROM anon;
+REVOKE ALL ON TABLE public.modul_ajar FROM anon;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.mgmp_units,
+  public.workspaces,
+  public.cp_general,
+  public.cp_elements,
+  public.cp_subelements,
+  public.tp_items,
+  public.kktp_items,
+  public.prosem_week_status,
+  public.prosem_allocations,
+  public.modul_ajar
+TO authenticated;
+
+GRANT SELECT, UPDATE ON TABLE public.profiles TO authenticated;
+
+-- ------------------------------------------------------------
+-- 8. AKTIFKAN ROW LEVEL SECURITY (RLS) DI SELURUH 13 TABEL
+-- ------------------------------------------------------------
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mgmp_units ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.workspaces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cp_general ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cp_elements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cp_subelements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tp_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.kktp_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.prosem_week_status ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.prosem_allocations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.modul_ajar ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS mgmp_units_read ON public.mgmp_units;
-CREATE POLICY mgmp_units_read ON public.mgmp_units
-  FOR SELECT TO authenticated
+-- ============================================================
+-- 9. POLICY RLS LENGKAP PER TABEL & PER OPERASI
+--    (Selalu gunakan `TO authenticated`, `(SELECT auth.uid())`,
+--     serta `USING` + `WITH CHECK` pada setiap UPDATE.)
+-- ============================================================
+
+-- [1/13] app_settings (Logo Aplikasi global — publik baca kolom logo, hanya admin ubah)
+DROP POLICY IF EXISTS app_settings_read ON public.app_settings;
+DROP POLICY IF EXISTS app_settings_admin_write ON public.app_settings;
+DROP POLICY IF EXISTS app_settings_select ON public.app_settings;
+DROP POLICY IF EXISTS app_settings_insert_admin ON public.app_settings;
+DROP POLICY IF EXISTS app_settings_update_admin ON public.app_settings;
+DROP POLICY IF EXISTS app_settings_delete_admin ON public.app_settings;
+
+CREATE POLICY app_settings_select ON public.app_settings
+  FOR SELECT TO anon, authenticated
   USING (TRUE);
 
-DROP POLICY IF EXISTS mgmp_units_admin_write ON public.mgmp_units;
-CREATE POLICY mgmp_units_admin_write ON public.mgmp_units
-  FOR ALL TO authenticated
-  USING (public.current_user_role() = 'admin')
-  WITH CHECK (public.current_user_role() = 'admin');
+CREATE POLICY app_settings_insert_admin ON public.app_settings
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.current_user_role()) = 'admin');
 
+CREATE POLICY app_settings_update_admin ON public.app_settings
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.current_user_role()) = 'admin')
+  WITH CHECK ((SELECT private.current_user_role()) = 'admin');
+
+CREATE POLICY app_settings_delete_admin ON public.app_settings
+  FOR DELETE TO authenticated
+  USING ((SELECT private.current_user_role()) = 'admin');
+
+-- [2/13] mgmp_units (Wilayah MGMP — semua user login baca, hanya admin kelola)
+DROP POLICY IF EXISTS mgmp_units_read ON public.mgmp_units;
+DROP POLICY IF EXISTS mgmp_units_admin_write ON public.mgmp_units;
+DROP POLICY IF EXISTS mgmp_units_select ON public.mgmp_units;
+DROP POLICY IF EXISTS mgmp_units_insert_admin ON public.mgmp_units;
+DROP POLICY IF EXISTS mgmp_units_update_admin ON public.mgmp_units;
+DROP POLICY IF EXISTS mgmp_units_delete_admin ON public.mgmp_units;
+
+CREATE POLICY mgmp_units_select ON public.mgmp_units
+  FOR SELECT TO authenticated
+  USING ((SELECT private.current_user_role()) IS NOT NULL);
+
+CREATE POLICY mgmp_units_insert_admin ON public.mgmp_units
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.current_user_role()) = 'admin');
+
+CREATE POLICY mgmp_units_update_admin ON public.mgmp_units
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.current_user_role()) = 'admin')
+  WITH CHECK ((SELECT private.current_user_role()) = 'admin');
+
+CREATE POLICY mgmp_units_delete_admin ON public.mgmp_units
+  FOR DELETE TO authenticated
+  USING ((SELECT private.current_user_role()) = 'admin');
+
+-- [3/13] profiles (Isolasi peran & wilayah; perubahan role/status/hapus via Edge Function)
 DROP POLICY IF EXISTS profiles_select_policy ON public.profiles;
-CREATE POLICY profiles_select_policy ON public.profiles
+DROP POLICY IF EXISTS profiles_update_self ON public.profiles;
+DROP POLICY IF EXISTS profiles_update_admin_mgmp ON public.profiles;
+DROP POLICY IF EXISTS profiles_select ON public.profiles;
+DROP POLICY IF EXISTS profiles_update_own ON public.profiles;
+
+CREATE POLICY profiles_select ON public.profiles
   FOR SELECT TO authenticated
   USING (
-    id = auth.uid()
-    OR public.current_user_role() = 'admin'
+    id = (SELECT auth.uid())
+    OR (SELECT private.current_user_role()) = 'admin'
     OR (
-      public.current_user_role() IN ('mgmp', 'pengawas')
-      AND (mgmp_id = public.current_user_mgmp() OR public.current_user_mgmp() IS NULL)
+      (SELECT private.current_user_role()) IN ('mgmp', 'pengawas')
+      AND (
+        mgmp_id = (SELECT private.current_user_mgmp())
+        OR (SELECT private.current_user_mgmp()) = 'all'
+        OR (SELECT private.current_user_mgmp()) IS NULL
+      )
     )
   );
 
--- User hanya boleh mengubah profil dirinya sendiri (role/aktif/mgmp_id dilindungi via WITH CHECK)
-DROP POLICY IF EXISTS profiles_update_self ON public.profiles;
-CREATE POLICY profiles_update_self ON public.profiles
+-- User hanya boleh mengubah profil dirinya sendiri (kolom sensitif juga dikunci trigger)
+CREATE POLICY profiles_update_own ON public.profiles
   FOR UPDATE TO authenticated
-  USING (id = auth.uid())
+  USING (id = (SELECT auth.uid()) AND aktif = TRUE)
   WITH CHECK (
-    id = auth.uid()
-    AND role = public.current_user_role()
+    id = (SELECT auth.uid())
     AND aktif = TRUE
-    AND COALESCE(mgmp_id, '') = COALESCE(public.current_user_mgmp(), '')
+    AND role = (SELECT private.current_user_role())
+    AND COALESCE(mgmp_id, '') = COALESCE((SELECT private.current_user_mgmp()), '')
   );
 
--- Admin dapat mengubah semua profil; Ketua MGMP hanya mengelola user/pengawas di wilayahnya
-DROP POLICY IF EXISTS profiles_update_admin_mgmp ON public.profiles;
-CREATE POLICY profiles_update_admin_mgmp ON public.profiles
-  FOR UPDATE TO authenticated
-  USING (
-    public.current_user_role() = 'admin'
-    OR (
-      public.current_user_role() = 'mgmp'
-      AND mgmp_id = public.current_user_mgmp()
-      AND role IN ('user', 'pengawas')
-    )
-  )
+-- [4/13] workspaces (Multi-Tenant: Master Template + Ruang Kerja Pribadi)
+DROP POLICY IF EXISTS workspaces_select ON public.workspaces;
+DROP POLICY IF EXISTS workspaces_modify ON public.workspaces;
+DROP POLICY IF EXISTS workspaces_insert ON public.workspaces;
+DROP POLICY IF EXISTS workspaces_update ON public.workspaces;
+DROP POLICY IF EXISTS workspaces_delete ON public.workspaces;
+
+CREATE POLICY workspaces_select ON public.workspaces
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_workspace(id)));
+
+CREATE POLICY workspaces_insert ON public.workspaces
+  FOR INSERT TO authenticated
   WITH CHECK (
-    public.current_user_role() = 'admin'
+    (
+      owner_id = (SELECT auth.uid())
+      AND is_master = FALSE
+      AND (SELECT private.current_user_role()) IN ('user', 'mgmp')
+    )
     OR (
-      public.current_user_role() = 'mgmp'
-      AND mgmp_id = public.current_user_mgmp()
-      AND role IN ('user', 'pengawas')
+      is_master = TRUE
+      AND (SELECT private.current_user_role()) = 'admin'
     )
   );
+
+CREATE POLICY workspaces_update ON public.workspaces
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_workspace(id)))
+  WITH CHECK (
+    (
+      owner_id = (SELECT auth.uid())
+      AND is_master = FALSE
+      AND (SELECT private.current_user_role()) IN ('user', 'mgmp')
+    )
+    OR (
+      is_master = TRUE
+      AND (SELECT private.current_user_role()) = 'admin'
+    )
+  );
+
+CREATE POLICY workspaces_delete ON public.workspaces
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_workspace(id)));
+
+-- [5/13] cp_general
+DROP POLICY IF EXISTS cp_general_select ON public.cp_general;
+DROP POLICY IF EXISTS cp_general_insert ON public.cp_general;
+DROP POLICY IF EXISTS cp_general_update ON public.cp_general;
+DROP POLICY IF EXISTS cp_general_delete ON public.cp_general;
+
+CREATE POLICY cp_general_select ON public.cp_general
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_workspace(workspace_id)));
+
+CREATE POLICY cp_general_insert ON public.cp_general
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY cp_general_update ON public.cp_general
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)))
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY cp_general_delete ON public.cp_general
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)));
+
+-- [6/13] cp_elements
+DROP POLICY IF EXISTS cp_elements_select ON public.cp_elements;
+DROP POLICY IF EXISTS cp_elements_insert ON public.cp_elements;
+DROP POLICY IF EXISTS cp_elements_update ON public.cp_elements;
+DROP POLICY IF EXISTS cp_elements_delete ON public.cp_elements;
+
+CREATE POLICY cp_elements_select ON public.cp_elements
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_workspace(workspace_id)));
+
+CREATE POLICY cp_elements_insert ON public.cp_elements
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY cp_elements_update ON public.cp_elements
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)))
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY cp_elements_delete ON public.cp_elements
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)));
+
+-- [7/13] cp_subelements (mengikuti cp_elements -> workspace)
+DROP POLICY IF EXISTS cp_subelements_select ON public.cp_subelements;
+DROP POLICY IF EXISTS cp_subelements_insert ON public.cp_subelements;
+DROP POLICY IF EXISTS cp_subelements_update ON public.cp_subelements;
+DROP POLICY IF EXISTS cp_subelements_delete ON public.cp_subelements;
+
+CREATE POLICY cp_subelements_select ON public.cp_subelements
+  FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.cp_elements e
+    WHERE e.id = cp_subelements.element_id
+      AND private.can_read_workspace(e.workspace_id)
+  ));
+
+CREATE POLICY cp_subelements_insert ON public.cp_subelements
+  FOR INSERT TO authenticated
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.cp_elements e
+    WHERE e.id = cp_subelements.element_id
+      AND private.can_edit_workspace(e.workspace_id)
+  ));
+
+CREATE POLICY cp_subelements_update ON public.cp_subelements
+  FOR UPDATE TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.cp_elements e
+    WHERE e.id = cp_subelements.element_id
+      AND private.can_edit_workspace(e.workspace_id)
+  ))
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.cp_elements e
+    WHERE e.id = cp_subelements.element_id
+      AND private.can_edit_workspace(e.workspace_id)
+  ));
+
+CREATE POLICY cp_subelements_delete ON public.cp_subelements
+  FOR DELETE TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.cp_elements e
+    WHERE e.id = cp_subelements.element_id
+      AND private.can_edit_workspace(e.workspace_id)
+  ));
+
+-- [8/13] tp_items (TP & ATP)
+DROP POLICY IF EXISTS tp_items_select ON public.tp_items;
+DROP POLICY IF EXISTS tp_items_insert ON public.tp_items;
+DROP POLICY IF EXISTS tp_items_update ON public.tp_items;
+DROP POLICY IF EXISTS tp_items_delete ON public.tp_items;
+
+CREATE POLICY tp_items_select ON public.tp_items
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_workspace(workspace_id)));
+
+CREATE POLICY tp_items_insert ON public.tp_items
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY tp_items_update ON public.tp_items
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)))
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY tp_items_delete ON public.tp_items
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)));
+
+-- [9/13] kktp_items (1:1 dengan tp_items)
+DROP POLICY IF EXISTS kktp_items_select ON public.kktp_items;
+DROP POLICY IF EXISTS kktp_items_insert ON public.kktp_items;
+DROP POLICY IF EXISTS kktp_items_update ON public.kktp_items;
+DROP POLICY IF EXISTS kktp_items_delete ON public.kktp_items;
+
+CREATE POLICY kktp_items_select ON public.kktp_items
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_tp(tp_id)));
+
+CREATE POLICY kktp_items_insert ON public.kktp_items
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_tp(tp_id)));
+
+CREATE POLICY kktp_items_update ON public.kktp_items
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_tp(tp_id)))
+  WITH CHECK ((SELECT private.can_edit_tp(tp_id)));
+
+CREATE POLICY kktp_items_delete ON public.kktp_items
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_tp(tp_id)));
+
+-- [10/13] prosem_week_status
+DROP POLICY IF EXISTS prosem_week_status_select ON public.prosem_week_status;
+DROP POLICY IF EXISTS prosem_week_status_insert ON public.prosem_week_status;
+DROP POLICY IF EXISTS prosem_week_status_update ON public.prosem_week_status;
+DROP POLICY IF EXISTS prosem_week_status_delete ON public.prosem_week_status;
+
+CREATE POLICY prosem_week_status_select ON public.prosem_week_status
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_workspace(workspace_id)));
+
+CREATE POLICY prosem_week_status_insert ON public.prosem_week_status
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY prosem_week_status_update ON public.prosem_week_status
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)))
+  WITH CHECK ((SELECT private.can_edit_workspace(workspace_id)));
+
+CREATE POLICY prosem_week_status_delete ON public.prosem_week_status
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_workspace(workspace_id)));
+
+-- [11/13] prosem_allocations (mengikuti tp_items)
+DROP POLICY IF EXISTS prosem_allocations_select ON public.prosem_allocations;
+DROP POLICY IF EXISTS prosem_allocations_insert ON public.prosem_allocations;
+DROP POLICY IF EXISTS prosem_allocations_update ON public.prosem_allocations;
+DROP POLICY IF EXISTS prosem_allocations_delete ON public.prosem_allocations;
+
+CREATE POLICY prosem_allocations_select ON public.prosem_allocations
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_tp(tp_id)));
+
+CREATE POLICY prosem_allocations_insert ON public.prosem_allocations
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_tp(tp_id)));
+
+CREATE POLICY prosem_allocations_update ON public.prosem_allocations
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_tp(tp_id)))
+  WITH CHECK ((SELECT private.can_edit_tp(tp_id)));
+
+CREATE POLICY prosem_allocations_delete ON public.prosem_allocations
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_tp(tp_id)));
+
+-- [12/13] modul_ajar (1:1 dengan tp_items)
+DROP POLICY IF EXISTS modul_ajar_select ON public.modul_ajar;
+DROP POLICY IF EXISTS modul_ajar_insert ON public.modul_ajar;
+DROP POLICY IF EXISTS modul_ajar_update ON public.modul_ajar;
+DROP POLICY IF EXISTS modul_ajar_delete ON public.modul_ajar;
+
+CREATE POLICY modul_ajar_select ON public.modul_ajar
+  FOR SELECT TO authenticated
+  USING ((SELECT private.can_read_tp(tp_id)));
+
+CREATE POLICY modul_ajar_insert ON public.modul_ajar
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.can_edit_tp(tp_id)));
+
+CREATE POLICY modul_ajar_update ON public.modul_ajar
+  FOR UPDATE TO authenticated
+  USING ((SELECT private.can_edit_tp(tp_id)))
+  WITH CHECK ((SELECT private.can_edit_tp(tp_id)));
+
+CREATE POLICY modul_ajar_delete ON public.modul_ajar
+  FOR DELETE TO authenticated
+  USING ((SELECT private.can_edit_tp(tp_id)));
+
+-- [13/13] audit_logs (Hanya Master Admin boleh membaca; tulis hanya dari Edge Function / service_role)
+DROP POLICY IF EXISTS audit_logs_select_admin ON public.audit_logs;
+CREATE POLICY audit_logs_select_admin ON public.audit_logs
+  FOR SELECT TO authenticated
+  USING ((SELECT private.current_user_role()) = 'admin');
 
 -- ============================================================
 -- CATATAN PROMOSI AKUN PERTAMA MENJADI MASTER ADMIN:
--- 1. Daftar terlebih dahulu lewat halaman Login aplikasi dengan email Anda.
--- 2. Konfirmasi email (bila "Confirm email" aktif di Supabase Auth).
--- 3. Jalankan perintah ini (ganti email sesuai akun Anda):
+--   UPDATE public.profiles
+--   SET role = 'admin', mgmp_id = 'all'
+--   WHERE lower(email) = lower('email-admin-anda@domain.com');
 --
---    UPDATE public.profiles
---    SET role = 'admin', mgmp_id = 'all'
---    WHERE lower(email) = lower('email-admin-anda@domain.com');
---
--- Untuk akun Ketua MGMP PAK SMP:
---    UPDATE public.profiles
---    SET role = 'mgmp', mgmp_id = 'mgmp-kapuas'
---    WHERE lower(email) = lower('email-mgmp-anda@domain.com');
+-- CATATAN PROMOSI KETUA MGMP PAK SMP:
+--   UPDATE public.profiles
+--   SET role = 'mgmp', mgmp_id = 'mgmp-kapuas'
+--   WHERE lower(email) = lower('email-mgmp-anda@domain.com');
 -- ============================================================

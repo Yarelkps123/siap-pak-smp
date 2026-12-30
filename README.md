@@ -54,7 +54,11 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 - `auth.js` — Template manajemen akun lokal (`admin`, `mgmp`, `user`, `pengawas`) & registrasi fallback
 - `supabase-config.js` — Konfigurasi URL & `anon` key proyek Supabase (mode hybrid)
 - `supabase-auth.js` — Integrasi login, registrasi email, **Lupa Password email otomatis**, dan pembaruan profil Supabase Auth
-- `supabase-auth-setup.sql` — Skema trigger `on_auth_user_created`, fungsi helper anti-rekursi, & RLS `profiles` Supabase
+- `supabase-auth-setup.sql` — Schema `private`, helper anti-rekursi, index RLS, hak akses kolom, trigger perlindungan kolom sensitif, tabel `audit_logs`, & policy RLS lengkap untuk **seluruh 13 tabel**
+- `supabase/functions/` — **Supabase Edge Functions** (operasi sensitif di server memakai `SUPABASE_SERVICE_ROLE_KEY`, tidak pernah di browser):
+  - `auth-login-email` — login via username tanpa RPC publik (anti enumerasi email)
+  - `password-reset-request` — kirim link reset email dengan pesan netral anti-enumerasi & allowlist origin
+  - `admin-manage-user` — ubah peran/status/MGMP, kirim email reset atas nama Admin/MGMP, hapus akun (Master Admin only) + audit log
 - `modul.js` — Generator Modul Ajar Pembelajaran Mendalam (8 DPL)
 - `importer.js` — Pembaca otomatis file Word (`.docx`/`.doc`) & PDF
 - `exporters.js` — Mesin ekspor `.docx`, `.xlsx` (berrumus) & CSS Layout Editor

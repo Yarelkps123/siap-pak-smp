@@ -106,15 +106,31 @@
     return msg || "Terjadi kesalahan saat menghubungi server Supabase Auth.";
   }
 
-  async function resolveEmail(identifier) {
-    const clean = String(identifier || "").trim();
-    if (!clean) return "";
-    if (clean.includes("@")) return clean.toLowerCase();
+  async function invokeFunction(name, body, requireAuth) {
     const sb = getClient();
-    if (!sb) return "";
-    const { data, error } = await sb.rpc("resolve_email_by_username", { p_username: clean });
-    if (error || !data) return "";
-    return String(data).trim().toLowerCase();
+    if (!sb) return { ok: false, message: "Supabase Auth belum dikonfigurasi." };
+    const options = { body };
+    if (requireAuth) {
+      const { data: sessData } = await sb.auth.getSession();
+      const accessToken = sessData && sessData.session ? sessData.session.access_token : "";
+      if (!accessToken) {
+        return { ok: false, message: "Sesi login Anda telah berakhir. Silakan masuk kembali." };
+      }
+      options.headers = { Authorization: `Bearer ${accessToken}` };
+    }
+    const { data, error } = await sb.functions.invoke(name, options);
+    if (error) {
+      let msg = "";
+      try {
+        const ctx = error.context;
+        if (ctx && typeof ctx.json === "function") {
+          const parsed = await ctx.json();
+          if (parsed && parsed.message) msg = parsed.message;
+        }
+      } catch (e) {}
+      return { ok: false, message: msg || translateAuthError(error) };
+    }
+    return data || { ok: false, message: "Respons server tidak valid." };
   }
 
   async function fetchProfileById(userId) {
@@ -212,11 +228,40 @@
       return { ok: false, message: "Username/email dan kata sandi wajib diisi." };
     }
 
-    const email = await resolveEmail(idClean);
-    if (!email) {
-      return { ok: false, message: "Akun tidak ditemukan. Periksa kembali email atau username Anda." };
+    // Jika login dengan username (bukan email), proses aman lewat Edge Function di server
+    // sehingga tidak ada RPC publik yang membocorkan daftar email pengguna.
+    if (!idClean.includes("@")) {
+      const res = await invokeFunction("auth-login-email", {
+        identifier: idClean,
+        password: pwd,
+        expectedRole: expectedRole || ""
+      }, false);
+      if (!res || !res.ok || !res.session) {
+        return { ok: false, message: (res && res.message) || "Username atau kata sandi salah." };
+      }
+      const { error: setErr } = await sb.auth.setSession({
+        access_token: res.session.access_token,
+        refresh_token: res.session.refresh_token
+      });
+      if (setErr) {
+        return { ok: false, message: translateAuthError(setErr) };
+      }
+      let prof = res.profile ? mapProfileToUser(res.profile) : null;
+      if (!prof) {
+        const uRes = await sb.auth.getUser();
+        prof = await fetchProfileById(uRes && uRes.data && uRes.data.user ? uRes.data.user.id : null);
+      }
+      if (!prof || !prof.aktif) {
+        await sb.auth.signOut();
+        return { ok: false, message: "Akun ini sedang dinonaktifkan oleh Master Admin." };
+      }
+      const { data: sessData } = await sb.auth.getSession();
+      cachedSession = profileToSession(prof, sessData && sessData.session);
+      await refreshUsersCache();
+      return { ok: true, session: cachedSession };
     }
 
+    const email = idClean.toLowerCase();
     const { data, error } = await sb.auth.signInWithPassword({ email, password: pwd });
     if (error || !data || !data.session || !data.user) {
       return { ok: false, message: translateAuthError(error) };
@@ -304,22 +349,29 @@
     if (!clean) {
       return { ok: false, message: "Masukkan email pendaftaran awal atau username akun Anda." };
     }
-    const email = await resolveEmail(clean);
-    if (!email) {
+    const cfg = getConfig();
+    // Utamakan Edge Function di server (mendukung email/username + anti-enumerasi + audit log)
+    const fnRes = await invokeFunction("password-reset-request", {
+      identifier: clean,
+      redirectTo: cfg.redirectUrl
+    }, false);
+    if (fnRes && fnRes.ok) {
+      return { ok: true, message: fnRes.message };
+    }
+    // Fallback langsung hanya jika input berupa alamat email dan Edge Function belum di-deploy
+    if (clean.includes("@")) {
+      const { error } = await sb.auth.resetPasswordForEmail(clean.toLowerCase(), {
+        redirectTo: cfg.redirectUrl
+      });
+      if (error) return { ok: false, message: translateAuthError(error) };
       return {
-        ok: false,
-        message: "Masukkan alamat email pendaftaran awal yang valid (atau username yang aktif)."
+        ok: true,
+        message: "Jika email tersebut terdaftar dan aktif, tautan atur ulang kata sandi telah dikirim. Periksa kotak masuk atau folder Spam."
       };
     }
-    const cfg = getConfig();
-    const { error } = await sb.auth.resetPasswordForEmail(email, {
-      redirectTo: cfg.redirectUrl
-    });
-    if (error) return { ok: false, message: translateAuthError(error) };
     return {
-      ok: true,
-      email,
-      message: `Tautan atur ulang kata sandi telah dikirim ke ${email}. Silakan periksa kotak masuk atau folder Spam.`
+      ok: false,
+      message: (fnRes && fnRes.message) || "Gunakan alamat email pendaftaran awal Anda (Edge Function reset belum aktif)."
     };
   }
 
@@ -397,25 +449,40 @@
   async function updateProfile(id, patch) {
     const sb = getClient();
     if (!sb) return { ok: false, message: "Supabase Auth belum dikonfigurasi." };
-    const dbPatch = {};
-    if (patch.nama !== undefined) dbPatch.nama_lengkap = String(patch.nama).trim();
-    if (patch.username !== undefined) dbPatch.username = String(patch.username).trim().toLowerCase().replace(/\s+/g, "");
-    if (patch.role !== undefined) dbPatch.role = patch.role;
-    if (patch.sekolah !== undefined) dbPatch.unit_tugas = String(patch.sekolah).trim();
-    if (patch.foto !== undefined) dbPatch.foto_url = String(patch.foto || "");
-    if (patch.aktif !== undefined) dbPatch.aktif = !!patch.aktif;
-    if (patch.mgmpNama !== undefined && patch.role !== "admin") {
-      const slug = (window.SIAP_AUTH && window.SIAP_AUTH.slugMgmp)
-        ? window.SIAP_AUTH.slugMgmp(patch.mgmpNama)
-        : "mgmp-kapuas";
-      await sb.from("mgmp_units").upsert({ id: slug, nama: String(patch.mgmpNama).trim() });
-      dbPatch.mgmp_id = slug;
-    } else if (patch.role === "admin") {
-      dbPatch.mgmp_id = "all";
-    }
 
-    const { error } = await sb.from("profiles").update(dbPatch).eq("id", id);
-    if (error) return { ok: false, message: translateAuthError(error) };
+    const isSelfSafeEdit =
+      cachedSession &&
+      cachedSession.userId === id &&
+      patch.role === undefined &&
+      patch.aktif === undefined &&
+      patch.mgmpNama === undefined &&
+      patch.username === undefined;
+
+    if (isSelfSafeEdit) {
+      const selfPatch = {};
+      if (patch.nama !== undefined) selfPatch.nama_lengkap = String(patch.nama).trim();
+      if (patch.sekolah !== undefined) selfPatch.unit_tugas = String(patch.sekolah).trim();
+      if (patch.foto !== undefined) selfPatch.foto_url = String(patch.foto || "");
+      const { error } = await sb.from("profiles").update(selfPatch).eq("id", id);
+      if (error) return { ok: false, message: translateAuthError(error) };
+    } else {
+      // Operasi sensitif (ubah role, aktif, mgmp, atau akun pengguna lain) WAJIB lewat Edge Function
+      const fnRes = await invokeFunction("admin-manage-user", {
+        action: "update_user",
+        targetId: id,
+        patch: {
+          nama: patch.nama,
+          username: patch.username,
+          role: patch.role,
+          sekolah: patch.sekolah,
+          mgmpNama: patch.mgmpNama,
+          aktif: patch.aktif
+        }
+      }, true);
+      if (!fnRes || !fnRes.ok) {
+        return { ok: false, message: (fnRes && fnRes.message) || "Gagal memperbarui profil melalui server." };
+      }
+    }
 
     await refreshUsersCache();
     if (cachedSession && cachedSession.userId === id) {
@@ -424,6 +491,30 @@
       if (prof) cachedSession = profileToSession(prof, sessData && sessData.session);
     }
     return { ok: true, user: cachedUsers.find(u => u.id === id) || null };
+  }
+
+  async function sendAdminResetLink(targetId) {
+    const cfg = getConfig();
+    const fnRes = await invokeFunction("admin-manage-user", {
+      action: "send_reset_link",
+      targetId,
+      redirectTo: cfg.redirectUrl
+    }, true);
+    if (fnRes && fnRes.ok) {
+      await refreshUsersCache();
+    }
+    return fnRes;
+  }
+
+  async function deleteUserAccount(targetId) {
+    const fnRes = await invokeFunction("admin-manage-user", {
+      action: "delete_user",
+      targetId
+    }, true);
+    if (fnRes && fnRes.ok) {
+      await refreshUsersCache();
+    }
+    return fnRes;
   }
 
   async function logout() {
@@ -448,6 +539,8 @@
     completePasswordRecovery,
     changeOwnPassword,
     updateProfile,
+    sendAdminResetLink,
+    deleteUserAccount,
     refreshUsersCache,
     getCachedUsers,
     getSession,

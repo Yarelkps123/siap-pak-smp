@@ -187,37 +187,14 @@ CREATE TABLE IF NOT EXISTS modul_ajar (
 );
 
 -- ============================================================
--- Row-Level Security (Isolasi Data Multi-Tenant)
+-- Row-Level Security (RLS) Lengkap — 13 Tabel + Schema `private`
+-- Seluruh fungsi helper anti-rekursi, index RLS, hak akses kolom,
+-- trigger perlindungan kolom sensitif, tabel `audit_logs`, serta
+-- policy SELECT/INSERT/UPDATE/DELETE lengkap untuk ke-13 tabel
+-- berada pada file: `supabase-auth-setup.sql`
+--
+-- Jalankan berurutan di Supabase Dashboard -> SQL Editor:
+--   1. schema.sql
+--   2. supabase-auth-setup.sql
+--   3. Deploy Edge Functions di folder `supabase/functions/`
 -- ============================================================
-ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY;
-ALTER TABLE workspaces ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tp_items ENABLE ROW LEVEL SECURITY;
-
--- Semua user terautentikasi boleh membaca pengaturan global, hanya admin boleh mengubah
-CREATE POLICY app_settings_read ON app_settings FOR SELECT USING (TRUE);
-CREATE POLICY app_settings_admin_write ON app_settings FOR ALL
-  USING (EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role = 'admin'));
-
--- Guru hanya dapat mengakses workspace miliknya sendiri (dan membaca master template untuk disalin)
--- Master Admin mengelola master template & melihat semua workspace
--- Ketua MGMP PAK SMP mengelola workspace miliknya & meninjau guru di mgmp_id yang sama
--- Pengawas hanya membaca (SELECT) semua guru di mgmp_id binaannya (filter per unit_tugas / nama guru)
-CREATE POLICY workspaces_select ON workspaces FOR SELECT
-  USING (
-    is_master = TRUE
-    OR owner_id = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM profiles p
-      WHERE p.id = auth.uid()
-        AND (
-          p.role = 'admin'
-          OR (p.role IN ('mgmp', 'pengawas') AND (p.mgmp_id = workspaces.mgmp_id OR p.mgmp_id IS NULL))
-        )
-    )
-  );
-
-CREATE POLICY workspaces_modify ON workspaces FOR ALL
-  USING (
-    (owner_id = auth.uid() AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role IN ('user', 'mgmp')))
-    OR (is_master = TRUE AND EXISTS (SELECT 1 FROM profiles p WHERE p.id = auth.uid() AND p.role = 'admin'))
-  );

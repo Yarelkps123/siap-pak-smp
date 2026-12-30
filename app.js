@@ -2804,12 +2804,13 @@
       if (!confirm(`Kirim email tautan atur ulang kata sandi resmi ke "${u.email}" (${u.nama})?`)) {
         return;
       }
-      const res = await window.SIAP_SUPA.requestPasswordReset(u.email);
+      const res = await window.SIAP_SUPA.sendAdminResetLink(u.id);
       if (!res.ok) {
         alert(res.message);
         return;
       }
-      showToast(`Email reset kata sandi dikirim ke ${u.email}.`);
+      showToast(res.message || `Email reset kata sandi dikirim ke ${u.email}.`);
+      renderCurrentPage();
       return;
     }
     if (!confirm(`Reset kata sandi akun "${u.username}" (${u.nama})?\n\nKata sandi lama tidak lagi berlaku dan pengguna wajib mengganti kata sandi sementara saat login berikutnya.`)) {
@@ -4662,10 +4663,17 @@
         const u = getAllUsersList().find(x => x.id === btn.dataset.delUser);
         if (!isUserInAdminOrMgmpScope(u)) return;
         if (isSupaActive()) {
-          if (!confirm(`Mode Supabase Auth: Nonaktifkan akun "${u.username}" (${u.nama})?\n(Penghapusan permanen auth.users dilakukan dari Dashboard Supabase.)`)) return;
-          const r = await window.SIAP_SUPA.updateProfile(u.id, { aktif: false });
-          if (!r.ok) { alert(r.message); return; }
-          showToast(`Akun "${u.username}" dinonaktifkan.`);
+          if (isAdmin()) {
+            if (!confirm(`Hapus permanen akun "${u.username}" (${u.nama}) melalui server Supabase (Edge Function)?\n\nTindakan ini akan mencabut akses login dan tidak dapat dibatalkan.`)) return;
+            const r = await window.SIAP_SUPA.deleteUserAccount(u.id);
+            if (!r.ok) { alert(r.message); return; }
+            showToast(r.message || `Akun "${u.username}" berhasil dihapus permanen.`);
+          } else {
+            if (!confirm(`Nonaktifkan akun "${u.username}" (${u.nama}) di wilayah MGMP Anda?`)) return;
+            const r = await window.SIAP_SUPA.updateProfile(u.id, { aktif: false });
+            if (!r.ok) { alert(r.message); return; }
+            showToast(`Akun "${u.username}" dinonaktifkan.`);
+          }
           renderCurrentPage();
           return;
         }
