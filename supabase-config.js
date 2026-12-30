@@ -19,8 +19,8 @@
    ============================================================ */
 
 window.SIAP_SUPABASE_CONFIG = {
-  enabled: false,
-  url: "",
-  anonKey: "",
+  enabled: true,
+  url: "https://jvhzityqsinkrxybvjay.supabase.co",
+  anonKey: "sb_publishable_mnq-p7zJmVeVoEOm4_KGNg_YAaXPFh4",
   redirectUrl: "" // Kosong = otomatis memakai URL aplikasi aktif
 };
