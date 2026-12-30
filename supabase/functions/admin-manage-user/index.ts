@@ -1,10 +1,62 @@
-// Edge Function: admin-manage-user
+// Edge Function: admin-manage-user (Self-contained / Single-file)
 // Seluruh operasi sensitif manajemen akun (ubah peran, aktif/nonaktif,
 // pindah wilayah MGMP, kirim email reset atas nama admin/MGMP, hapus akun)
 // dijalankan EKSKLUSIF di server dengan verifikasi JWT & audit log.
+// Saat deploy via Dashboard Supabase: BIARKAN "Verify JWT" AKTIF untuk fungsi ini.
 
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
-import { buildCorsHeaders, jsonResponse, resolveSafeRedirectUrl } from "../_shared/cors.ts";
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://yarelkps123.github.io",
+  "http://localhost:8765",
+  "http://127.0.0.1:8765"
+];
+
+function getAllowedOrigins(): string[] {
+  const extra = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return Array.from(new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]));
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = (req.headers.get("origin") || "").replace(/\/+$/, "");
+  const allowed = getAllowedOrigins();
+  const matchedOrigin = allowed.includes(origin) ? origin : allowed[0];
+  return {
+    "Access-Control-Allow-Origin": matchedOrigin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin"
+  };
+}
+
+function jsonResponse(req: Request, payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      ...buildCorsHeaders(req),
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    }
+  });
+}
+
+function resolveSafeRedirectUrl(requested?: string): string {
+  const fallback = Deno.env.get("PUBLIC_APP_URL") || "https://yarelkps123.github.io/siap-pak-smp/";
+  if (!requested) return fallback;
+  try {
+    const parsed = new URL(requested);
+    const allowed = getAllowedOrigins();
+    if (allowed.includes(parsed.origin)) {
+      return parsed.origin + parsed.pathname;
+    }
+  } catch {
+    // fallback below
+  }
+  return fallback;
+}
 
 const VALID_ROLES = new Set(["admin", "mgmp", "user", "pengawas"]);
 
@@ -215,7 +267,6 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Log before deletion (since target_id references profiles with ON DELETE SET NULL or keep username)
       await adminClient.from("audit_logs").insert({
         actor_id: actor.id,
         action: "admin_delete_user",

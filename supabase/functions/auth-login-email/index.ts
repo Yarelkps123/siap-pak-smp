@@ -1,10 +1,46 @@
-// Edge Function: auth-login-email
+// Edge Function: auth-login-email (Self-contained / Single-file)
 // Login aman menggunakan username ATAU email di sisi server.
-// Menghilangkan kebutuhan RPC publik `resolve_email_by_username` sehingga
-// mencegah enumerasi email pengguna oleh pihak tak dikenal.
+// Menghilangkan kebutuhan RPC publik `resolve_email_by_username` (anti-enumerasi).
+// Saat deploy via Dashboard Supabase: NONAKTIFKAN "Verify JWT" untuk fungsi ini.
 
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
-import { buildCorsHeaders, jsonResponse } from "../_shared/cors.ts";
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://yarelkps123.github.io",
+  "http://localhost:8765",
+  "http://127.0.0.1:8765"
+];
+
+function getAllowedOrigins(): string[] {
+  const extra = (Deno.env.get("ALLOWED_ORIGINS") || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return Array.from(new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]));
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = (req.headers.get("origin") || "").replace(/\/+$/, "");
+  const allowed = getAllowedOrigins();
+  const matchedOrigin = allowed.includes(origin) ? origin : allowed[0];
+  return {
+    "Access-Control-Allow-Origin": matchedOrigin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin"
+  };
+}
+
+function jsonResponse(req: Request, payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      ...buildCorsHeaders(req),
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    }
+  });
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
