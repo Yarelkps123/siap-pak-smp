@@ -112,7 +112,10 @@ Deno.serve(async (req: Request) => {
     }
 
     if (targetEmail && targetUserId) {
-      await adminClient.auth.resetPasswordForEmail(targetEmail, { redirectTo });
+      const { error: resetErr } = await adminClient.auth.resetPasswordForEmail(targetEmail, { redirectTo });
+      if (resetErr) {
+        console.error("resetPasswordForEmail failed:", resetErr.message);
+      }
       await adminClient
         .from("profiles")
         .update({ reset_requested_at: new Date().toISOString().slice(0, 10) })
@@ -121,7 +124,11 @@ Deno.serve(async (req: Request) => {
         actor_id: targetUserId,
         action: "password_reset_requested",
         target_id: targetUserId,
-        details: { via: identifier.includes("@") ? "email" : "username" }
+        details: {
+          via: identifier.includes("@") ? "email" : "username",
+          delivery: resetErr ? "failed" : "sent",
+          error: resetErr ? resetErr.message : null
+        }
       });
     }
 
