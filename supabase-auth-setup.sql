@@ -198,8 +198,9 @@ GRANT EXECUTE ON FUNCTION private.can_edit_tp(UUID) TO authenticated;
 
 -- ------------------------------------------------------------
 -- 6. Trigger Pembuatan Profil Otomatis & Perlindungan Kolom Sensitif
---    Pendaftaran mandiri HANYA diizinkan sebagai 'user' atau 'pengawas'.
---    Perubahan role / aktif / mgmp_id / hapus akun HANYA lewat Edge Function (service_role).
+--    Pendaftaran mandiri HANYA diizinkan sebagai 'user' (Guru PAK-BP).
+--    Akun 'pengawas', 'mgmp', dan 'admin' HANYA dapat dibuat/diatur oleh
+--    Master Admin atau Ketua MGMP (khusus pengawas/user wilayahnya) melalui Edge Function.
 -- ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION private.handle_new_user()
 RETURNS TRIGGER
@@ -208,8 +209,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_raw_role TEXT := COALESCE(NEW.raw_user_meta_data->>'role', 'user');
-  v_safe_role TEXT := CASE WHEN v_raw_role = 'pengawas' THEN 'pengawas' ELSE 'user' END;
+  v_safe_role TEXT := 'user';
   v_nama TEXT := COALESCE(NULLIF(trim(NEW.raw_user_meta_data->>'nama'), ''), split_part(NEW.email, '@', 1));
   v_base_user TEXT := lower(regexp_replace(COALESCE(NULLIF(trim(NEW.raw_user_meta_data->>'username'), ''), split_part(NEW.email, '@', 1)), '\s+', '', 'g'));
   v_username TEXT;

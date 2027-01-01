@@ -293,13 +293,13 @@
     return { ok: true, user: newUser };
   }
 
-  // Self-registration from Login screen: only allows 'user' or 'pengawas' (never 'admin' or 'mgmp')
-  function registerUser({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role }) {
+  // Self-registration from Login screen: ONLY allows 'user' (Guru PAK-BP).
+  // Accounts with role 'pengawas', 'mgmp', or 'admin' can only be created by Admin/Ketua MGMP.
+  function registerUser({ username, nama, email, sekolah, mgmpNama, password, confirmPassword }) {
     if (password !== confirmPassword) {
       return { ok: false, message: "Konfirmasi kata sandi tidak cocok." };
     }
-    const safeRole = role === "pengawas" ? "pengawas" : "user";
-    return addUser({ username, nama, email, sekolah, mgmpNama, password, role: safeRole, foto: "" });
+    return addUser({ username, nama, email, sekolah, mgmpNama, password, role: "user", foto: "" });
   }
 
   function listMgmpUnits() {

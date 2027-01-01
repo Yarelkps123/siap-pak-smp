@@ -7,7 +7,7 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 ## Fitur Lengkap
 
 1. **Login Template (4 Peran) & Daftar User Baru** (`auth.js`)
-   - Tersedia tombol **Daftar User Baru** di halaman login untuk mendaftarkan akun **User (Guru)** atau **Pengawas** secara mandiri beserta **Unit Tugas (Sekolah)** dan **Wilayah / MGMP**.
+   - Tersedia tombol **Daftar User Baru** di halaman login khusus untuk mendaftarkan akun **User (Guru PAK-BP)** secara mandiri beserta **Unit Tugas (Sekolah)** dan **Wilayah / MGMP**. Akun **Pengawas** tidak dapat mendaftar sendiri — hanya dapat ditambahkan oleh **Ketua MGMP PAK SMP** (khusus wilayahnya) atau **Master Admin** (dikunci di UI, trigger database `private.handle_new_user()`, dan Edge Function `admin-manage-user`).
    - **Master Admin:** `admin` / `admin123` — akses penuh global (**Master Template**, **Logo Aplikasi**, semua akun **Ketua MGMP / Guru / Pengawas**, Backup/Restore Master, & Reset Data).
    - **Ketua MGMP PAK SMP (Admin Lokal):** `mgmp` / `mgmp123` — mengelola akun **Guru & Pengawas lokal** dalam wilayah MGMP-nya, meninjau perangkat ajar seluruh guru binaannya (filter **Unit Tugas** & **Nama Guru**), serta **Backup/Restore lokal MGMP** *(tidak bisa mengubah Master Template, Logo Aplikasi, atau MGMP lain)*.
    - **User (Guru PAK):** `guru` / `guru123` — ruang kerja pribadi terisolasi (`Salin dari Master Template`), upload dokumen, Logo Dinas/Sekolah, Layout Editor, cetak/ekspor PDF/Word/Excel. **Tidak dapat mengakses Backup/Restore, Logo Aplikasi, maupun Kelola Pengguna.**

@@ -2681,7 +2681,7 @@
               <button class="btn btn-sm btn-icon" title="Edit Pengguna" data-edit-user="${u.id}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
               </button>
-              <button class="btn btn-sm btn-icon btn-danger" title="${supaOn ? "Nonaktifkan Akun (Hapus permanen lewat Dashboard Supabase)" : "Hapus Akun"}" data-del-user="${u.id}" ${isSelf ? "disabled" : ""}>
+              <button class="btn btn-sm btn-icon btn-danger" title="${supaOn ? (isAdmin() ? "Hapus Permanen Akun" : "Nonaktifkan Akun") : "Hapus Akun"}" data-del-user="${u.id}" ${isSelf ? "disabled" : ""}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
               </button>
             </div>
@@ -2727,13 +2727,10 @@
             ? `<span class="badge badge-ok" style="padding:6px 10px;">Supabase Auth Aktif</span>`
             : (isAdmin() ? `<button class="btn btn-sm" id="btnResetUsersDemo">Reset Akun Demo</button>` : "")}
         </div>
-        ${supaOn
-          ? `<span style="font-size:12px;color:var(--ink-muted);">Akun baru mendaftar lewat <strong>Daftar User Baru</strong> (verifikasi email), lalu peran diatur di sini.</span>`
-          : `<button class="btn btn-primary" id="btnAddUser">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              ${isAdmin() ? "Tambah Pengguna Baru" : "Tambah Guru / Pengawas"}
-            </button>`
-        }
+        <button class="btn btn-primary" id="btnAddUser">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          ${isAdmin() ? "Tambah Pengguna / Pengawas" : "Tambah Guru / Pengawas"}
+        </button>
       </div>
 
       <div class="card">
@@ -2807,8 +2804,8 @@
             <input class="input" name="nama" required value="${esc(u.nama)}" placeholder="cth: Budi Santoso, S.Th.">
           </div>
           <div class="form-field">
-            <label>Email</label>
-            <input type="email" class="input" name="email" value="${esc(u.email)}" placeholder="nama@sekolah.sch.id">
+            <label>Email ${isSupaActive() && !isEdit ? "*" : ""}</label>
+            <input type="email" class="input" name="email" ${isSupaActive() && !isEdit ? "required" : ""} ${isSupaActive() && isEdit ? "readonly" : ""} value="${esc(u.email)}" placeholder="nama@sekolah.sch.id">
           </div>
           <div class="form-field">
             <label>Unit Tugas (Sekolah / Instansi)</label>
@@ -2818,10 +2815,12 @@
             <label>Wilayah / MGMP PAK SMP</label>
             <input class="input" name="mgmpNama" value="${esc(u.mgmpNama || defaultMgmpNama)}" ${isMgmp() ? "readonly" : ""} placeholder="cth: MGMP PAK SMP Kab. Kapuas">
           </div>
+          ${(isSupaActive() && isEdit) ? "" : `
           <div class="form-field full">
-            <label>${isEdit ? "Kata Sandi Baru (Kosongkan jika tidak diubah)" : "Kata Sandi *"}</label>
-            <input type="password" class="input" name="password" ${isEdit ? "" : "required"} placeholder="${isEdit ? "Biarkan kosong untuk tetap pakai sandi lama" : "Minimal 4 karakter"}">
+            <label>${isEdit ? "Kata Sandi Baru (Kosongkan jika tidak diubah)" : "Kata Sandi Awal *"}</label>
+            <input type="password" class="input" name="password" ${isEdit ? "" : "required"} ${isSupaActive() ? 'minlength="8"' : 'minlength="4"'} placeholder="${isEdit ? "Biarkan kosong untuk tetap pakai sandi lama" : (isSupaActive() ? "Min. 8 karakter (A-Z, a-z, 0-9)" : "Minimal 4 karakter")}">
           </div>
+          `}
         </form>
       `,
       `
@@ -2848,9 +2847,12 @@
         mgmpId: isMgmp() ? currentSession.mgmpId : undefined,
         password: fd.get("password")
       };
+      const saveBtn = document.getElementById("modalSave");
+      if (isSupaActive() && saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Menyimpan..."; }
       const res = isSupaActive()
-        ? (isEdit ? await window.SIAP_SUPA.updateProfile(u.id, payload) : { ok: false, message: "Pada mode Supabase Auth, pengguna baru mendaftar melalui formulir Daftar User Baru." })
+        ? (isEdit ? await window.SIAP_SUPA.updateProfile(u.id, payload) : await window.SIAP_SUPA.createUserAccount(payload))
         : (isEdit ? window.SIAP_AUTH.updateUser(u.id, payload) : window.SIAP_AUTH.addUser(payload));
+      if (isSupaActive() && saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? "Simpan Perubahan" : "Buat Akun"; }
       if (!res.ok) {
         alert(res.message);
         return;
@@ -2858,7 +2860,7 @@
       if (isEdit && currentSession && currentSession.userId === u.id) {
         currentSession = getActiveSessionObj();
       }
-      showToast(isEdit ? `Akun "${(res.user && res.user.username) || u.username}" diperbarui.` : `Akun "${res.user.username}" berhasil dibuat.`);
+      showToast(res.message || (isEdit ? `Akun "${(res.user && res.user.username) || u.username}" diperbarui.` : `Akun "${res.user.username}" berhasil dibuat.`));
       closeModal();
       renderCurrentPage();
     };
@@ -3146,7 +3148,7 @@
       subEl.textContent = isForgot
         ? "Pemulihan akun melalui email pendaftaran awal"
         : isReg
-          ? "Buat akun User (Guru) atau Pengawas baru"
+          ? "Buat akun User (Guru PAK-BP) baru"
           : "Pilih jenis akun dan masukkan kredensial Anda";
     }
     if (btnLoginMode) btnLoginMode.classList.toggle("active", isLogin);
@@ -5357,7 +5359,6 @@
         const okEl = document.getElementById("loginSuccess");
         const nama = document.getElementById("regNama").value.trim();
         const username = document.getElementById("regUsername").value.trim();
-        const role = document.getElementById("regRole").value;
         const email = document.getElementById("regEmail").value.trim();
         const sekolah = document.getElementById("regSekolah").value.trim();
         const mgmpEl = document.getElementById("regMgmp");
@@ -5368,8 +5369,8 @@
         const regBtn = document.getElementById("regSubmitBtn");
         if (isSupaActive() && regBtn) { regBtn.disabled = true; regBtn.textContent = "Mendaftarkan..."; }
         const res = isSupaActive()
-          ? await window.SIAP_SUPA.register({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role })
-          : window.SIAP_AUTH.registerUser({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role });
+          ? await window.SIAP_SUPA.register({ username, nama, email, sekolah, mgmpNama, password, confirmPassword })
+          : window.SIAP_AUTH.registerUser({ username, nama, email, sekolah, mgmpNama, password, confirmPassword });
         if (isSupaActive() && regBtn) { regBtn.disabled = false; regBtn.textContent = "Daftar Akun Baru"; }
         if (!res.ok) {
           errEl.textContent = res.message;

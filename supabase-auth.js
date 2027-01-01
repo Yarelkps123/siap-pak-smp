@@ -380,7 +380,7 @@
     return { ok: true, session: cachedSession };
   }
 
-  async function register({ username, nama, email, sekolah, mgmpNama, password, confirmPassword, role }) {
+  async function register({ username, nama, email, sekolah, mgmpNama, password, confirmPassword }) {
     const sb = getClient();
     if (!sb) return { ok: false, message: "Supabase Auth belum dikonfigurasi." };
     const emailClean = String(email || "").trim().toLowerCase();
@@ -404,7 +404,8 @@
       return pwdCheck;
     }
 
-    const safeRole = role === "pengawas" ? "pengawas" : "user";
+    // Pendaftaran mandiri dikunci khusus 'user' (Guru). Pengawas hanya ditambahkan Admin/Ketua MGMP.
+    const safeRole = "user";
     const cfg = getConfig();
     const { data, error } = await sb.auth.signUp({
       email: emailClean,
@@ -599,6 +600,25 @@
     return fnRes;
   }
 
+  async function createUserAccount(payload) {
+    const fnRes = await invokeFunction("admin-manage-user", {
+      action: "create_user",
+      payload: {
+        username: payload.username,
+        nama: payload.nama,
+        email: payload.email,
+        role: payload.role,
+        sekolah: payload.sekolah,
+        mgmpNama: payload.mgmpNama,
+        password: payload.password
+      }
+    }, true);
+    if (fnRes && fnRes.ok) {
+      await refreshUsersCache();
+    }
+    return fnRes;
+  }
+
   async function deleteUserAccount(targetId) {
     const fnRes = await invokeFunction("admin-manage-user", {
       action: "delete_user",
@@ -634,6 +654,7 @@
     validateNewPassword,
     updateProfile,
     sendAdminResetLink,
+    createUserAccount,
     deleteUserAccount,
     refreshUsersCache,
     getCachedUsers,

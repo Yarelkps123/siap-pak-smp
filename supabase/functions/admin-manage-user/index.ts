@@ -109,6 +109,111 @@ Deno.serve(async (req: Request) => {
 
     const body = await req.json();
     const action = String(body?.action || "").trim();
+    const isAdmin = actor.role === "admin";
+
+    // ---------- ACTION: create_user (Admin: all roles; Ketua MGMP: user/pengawas in own MGMP) ----------
+    if (action === "create_user") {
+      const payload = body?.payload || {};
+      const emailClean = String(payload.email || "").trim().toLowerCase();
+      const cleanU = String(payload.username || "").trim().toLowerCase().replace(/\s+/g, "");
+      const namaClean = String(payload.nama || "").trim();
+      const password = String(payload.password || "");
+      const rawRole = String(payload.role || "user").trim();
+      const sekolahClean = String(payload.sekolah || "").trim();
+
+      if (!emailClean || !emailClean.includes("@") || !cleanU || !namaClean || !password) {
+        return jsonResponse(req, { ok: false, message: "Nama lengkap, username, email valid, dan kata sandi wajib diisi." }, 400);
+      }
+      if (cleanU.length < 3) {
+        return jsonResponse(req, { ok: false, message: "Username minimal 3 karakter." }, 400);
+      }
+      if (password.length < 8 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)) {
+        return jsonResponse(req, { ok: false, message: "Kata sandi minimal 8 karakter dengan kombinasi huruf besar, huruf kecil, dan angka." }, 400);
+      }
+      if (!VALID_ROLES.has(rawRole)) {
+        return jsonResponse(req, { ok: false, message: "Peran tidak valid." }, 400);
+      }
+      if (!isAdmin && !["user", "pengawas"].includes(rawRole)) {
+        return jsonResponse(req, { ok: false, message: "Ketua MGMP hanya dapat menambahkan akun Guru atau Pengawas." }, 403);
+      }
+
+      const { data: existingU } = await adminClient
+        .from("profiles")
+        .select("id")
+        .ilike("username", cleanU)
+        .maybeSingle();
+      if (existingU) {
+        return jsonResponse(req, { ok: false, message: `Username "${cleanU}" sudah digunakan.` }, 400);
+      }
+
+      let resolvedMgmpId = "all";
+      let resolvedMgmpNama = "Semua Wilayah MGMP";
+      if (rawRole !== "admin") {
+        if (isAdmin) {
+          resolvedMgmpNama = String(payload.mgmpNama || "").trim() || "MGMP PAK SMP Kab. Kapuas";
+          resolvedMgmpId = slugMgmp(resolvedMgmpNama);
+          await adminClient.from("mgmp_units").upsert({ id: resolvedMgmpId, nama: resolvedMgmpNama });
+        } else {
+          resolvedMgmpId = actor.mgmp_id || "mgmp-kapuas";
+          const { data: mgmpRow } = await adminClient
+            .from("mgmp_units")
+            .select("nama")
+            .eq("id", resolvedMgmpId)
+            .maybeSingle();
+          resolvedMgmpNama = mgmpRow?.nama || resolvedMgmpId;
+        }
+      }
+
+      const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
+        email: emailClean,
+        password,
+        email_confirm: true,
+        user_metadata: {
+          username: cleanU,
+          nama: namaClean,
+          role: "user", // Trigger always enforces 'user'; elevated safely below via service_role
+          sekolah: sekolahClean,
+          mgmp_nama: resolvedMgmpNama
+        }
+      });
+      if (createErr || !created?.user) {
+        return jsonResponse(req, { ok: false, message: createErr?.message || "Gagal membuat akun di Supabase Auth." }, 400);
+      }
+
+      const newId = created.user.id;
+      const { error: profErr } = await adminClient
+        .from("profiles")
+        .upsert({
+          id: newId,
+          username: cleanU,
+          nama_lengkap: namaClean,
+          email: emailClean,
+          role: rawRole,
+          mgmp_id: resolvedMgmpId,
+          unit_tugas: sekolahClean,
+          aktif: true,
+          must_change_password: true,
+          password_updated_at: new Date().toISOString().slice(0, 10)
+        });
+      if (profErr) {
+        await adminClient.auth.admin.deleteUser(newId);
+        return jsonResponse(req, { ok: false, message: profErr.message }, 400);
+      }
+
+      await adminClient.from("audit_logs").insert({
+        actor_id: actor.id,
+        action: "admin_create_user",
+        target_id: newId,
+        details: { username: cleanU, role: rawRole, mgmp_id: resolvedMgmpId }
+      });
+
+      return jsonResponse(req, {
+        ok: true,
+        user: { id: newId, username: cleanU, email: emailClean, role: rawRole },
+        message: `Akun "${cleanU}" (${rawRole}) berhasil dibuat dan wajib mengganti kata sandi saat login pertama.`
+      });
+    }
+
     const targetId = String(body?.targetId || "").trim();
     if (!action || !targetId) {
       return jsonResponse(req, { ok: false, message: "Parameter action dan targetId wajib diisi." }, 400);
@@ -124,7 +229,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, { ok: false, message: "Akun target tidak ditemukan." }, 404);
     }
 
-    const isAdmin = actor.role === "admin";
     const isMgmpInScope =
       actor.role === "mgmp" &&
       target.mgmp_id === actor.mgmp_id &&
