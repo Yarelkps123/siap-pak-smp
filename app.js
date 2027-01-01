@@ -60,8 +60,55 @@
   let activeWorkspaceId = "master"; // 'master' | <userId>
   let activeUnitFilter = "all"; // 'all' | <sekolah>
   let selectedLoginRole = "user";
-  let authScreenMode = "login"; // 'login' | 'register'
+  let authScreenMode = "login"; // 'login' | 'register' | 'forgot'
   let modalLocked = false;
+  let pendingRoute = null;
+
+  // Protected Route Registry (fail-closed role-based access control)
+  const PUBLIC_AUTH_ROUTES = ["login", "register", "forgot"];
+  const ROUTE_PERMISSIONS = {
+    dashboard: ["admin", "mgmp", "user", "pengawas"],
+    cp:        ["admin", "mgmp", "user", "pengawas"],
+    tp:        ["admin", "mgmp", "user", "pengawas"],
+    atp:       ["admin", "mgmp", "user", "pengawas"],
+    kktp:      ["admin", "mgmp", "user", "pengawas"],
+    modul:     ["admin", "mgmp", "user", "pengawas"],
+    prota:     ["admin", "mgmp", "user", "pengawas"],
+    prosem:    ["admin", "mgmp", "user", "pengawas"],
+    users:     ["admin", "mgmp"],
+    identitas: ["admin", "mgmp", "user"]
+  };
+
+  function hasAuthUrlCallback() {
+    if (window.SIAP_SUPA && typeof window.SIAP_SUPA.hasAuthCallbackUrl === "function") {
+      return window.SIAP_SUPA.hasAuthCallbackUrl();
+    }
+    const h = String(window.location.hash || "");
+    return h.includes("access_token=") || h.includes("type=recovery") || h.includes("type=signup");
+  }
+
+  function parseHashRoute() {
+    if (hasAuthUrlCallback()) return null;
+    const raw = String(window.location.hash || "").replace(/^#\/?/, "").split("?")[0].trim().toLowerCase();
+    if (!raw) return null;
+    if (PUBLIC_AUTH_ROUTES.includes(raw)) return raw;
+    if (Object.prototype.hasOwnProperty.call(ROUTE_PERMISSIONS, raw)) return raw;
+    return null;
+  }
+
+  function syncHashRoute(route) {
+    if (!route || hasAuthUrlCallback()) return;
+    const targetHash = `#/${route}`;
+    if (window.location.hash !== targetHash && window.history && window.history.replaceState) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search + targetHash);
+    }
+  }
+
+  function canAccessRoute(page) {
+    if (!currentSession || !currentSession.role) return false;
+    const allowed = ROUTE_PERMISSIONS[page];
+    return Array.isArray(allowed) && allowed.includes(currentSession.role);
+  }
 
   function isAdmin() {
     return !!(currentSession && currentSession.role === "admin");
@@ -840,28 +887,51 @@
 
   // ==================== NAVIGATION & HEADER ====================
   function navigate(page) {
-    if (page === "users" && !canManageUsers()) {
-      showToast("Halaman Kelola Pengguna hanya untuk Master Admin & Ketua MGMP PAK SMP.");
+    // Fail-closed: block unauthenticated access to protected routes
+    if (!currentSession) {
+      if (ROUTE_PERMISSIONS[page]) pendingRoute = page;
+      showLoginScreen("login");
+      showToast("Silakan login terlebih dahulu untuk mengakses halaman ini.");
       return;
     }
-    if (page === "identitas" && isPengawas()) {
-      showToast("Akun Pengawas hanya memiliki akses membaca perangkat ajar.");
+    if (modalLocked) {
+      showToast("Selesaikan pembaruan kata sandi terlebih dahulu sebelum berpindah halaman.");
+      syncHashRoute(ui.page);
       return;
     }
-    ui.page = page;
+    const target = ROUTE_PERMISSIONS[page] ? page : "dashboard";
+    if (!canAccessRoute(target)) {
+      if (target === "users") {
+        showToast("Halaman Kelola Pengguna hanya untuk Master Admin & Ketua MGMP PAK SMP.");
+      } else if (target === "identitas") {
+        showToast("Akun Pengawas hanya memiliki akses membaca perangkat ajar.");
+      } else {
+        showToast("Akses ditolak untuk peran akun Anda.");
+      }
+      if (ui.page !== "dashboard") {
+        ui.page = "dashboard";
+        syncHashRoute("dashboard");
+        renderCurrentPage();
+      } else {
+        syncHashRoute("dashboard");
+      }
+      return;
+    }
+    ui.page = target;
+    syncHashRoute(target);
     if (isPengawas() && ui.page === "modul") {
       ui.modulTab = "preview";
     }
     document.querySelectorAll("#sidebarNav .nav-item").forEach(btn => {
-      btn.classList.toggle("active", btn.dataset.page === page);
+      btn.classList.toggle("active", btn.dataset.page === target);
     });
-    const meta = PAGE_META[page] || PAGE_META.dashboard;
+    const meta = PAGE_META[target] || PAGE_META.dashboard;
     document.getElementById("pageHeading").textContent =
-      (page === "users" && isMgmp()) ? "Kelola Guru & Pengawas MGMP" : meta.title;
+      (target === "users" && isMgmp()) ? "Kelola Guru & Pengawas MGMP" : meta.title;
     document.getElementById("pageCrumb").textContent =
-      (page === "identitas" && !canAccessBackup())
+      (target === "identitas" && !canAccessBackup())
         ? "Kop Surat, Logo Dinas/Sekolah, Foto Pengguna & Layout Cetak"
-        : (page === "users" && isMgmp())
+        : (target === "users" && isMgmp())
           ? `Admin Lokal • ${currentSession.mgmpNama || "MGMP PAK SMP"}`
           : meta.crumb;
     document.getElementById("sidebar").classList.remove("open");
@@ -3087,6 +3157,7 @@
       forgotRes.style.display = "none";
       forgotRes.innerHTML = "";
     }
+    if (!currentSession) syncHashRoute(authScreenMode);
   }
 
   function setLoginRole(role) {
@@ -3140,7 +3211,7 @@
     if (supaOn && regConf) regConf.placeholder = "min. 6 karakter";
   }
 
-  function showLoginScreen() {
+  function showLoginScreen(initialMode) {
     syncBrandLogos();
     syncAuthProviderUI();
     document.body.classList.remove("pengawas-mode", "pengawas-blurred");
@@ -3152,8 +3223,10 @@
     const okEl = document.getElementById("loginSuccess");
     if (errEl) errEl.style.display = "none";
     if (okEl) okEl.style.display = "none";
-    setAuthScreenMode("login");
+    const mode = PUBLIC_AUTH_ROUTES.includes(initialMode) ? initialMode : "login";
+    setAuthScreenMode(mode);
     setLoginRole(selectedLoginRole);
+    syncHashRoute(mode);
   }
 
   function renderLayoutEditorFormFields(formId) {
@@ -3282,9 +3355,12 @@
       }
     }
 
-    if (ui.page === "users" && !canManageUsers()) ui.page = "dashboard";
-    if (ui.page === "identitas" && isPengawas()) ui.page = "dashboard";
-    navigate(ui.page);
+    const requestedRoute = pendingRoute || parseHashRoute();
+    pendingRoute = null;
+    const initialPage = (requestedRoute && ROUTE_PERMISSIONS[requestedRoute] && canAccessRoute(requestedRoute))
+      ? requestedRoute
+      : (canAccessRoute(ui.page) ? ui.page : "dashboard");
+    navigate(initialPage);
 
     if (session.mustChangePassword) {
       openChangeOwnPasswordModal(true, () => {
@@ -5362,31 +5438,72 @@
       });
     }
 
+    // Guard browser hash navigation (Back / Forward / manual URL change)
+    window.addEventListener("hashchange", () => {
+      if (hasAuthUrlCallback()) return;
+      const route = parseHashRoute();
+      if (!currentSession) {
+        if (route && PUBLIC_AUTH_ROUTES.includes(route)) {
+          setAuthScreenMode(route);
+        } else {
+          if (route && ROUTE_PERMISSIONS[route]) pendingRoute = route;
+          showLoginScreen("login");
+          if (route && ROUTE_PERMISSIONS[route]) {
+            showToast("Silakan login untuk mengakses halaman tersebut.");
+          }
+        }
+        return;
+      }
+      if (!route || PUBLIC_AUTH_ROUTES.includes(route)) {
+        syncHashRoute(ui.page || "dashboard");
+        return;
+      }
+      if (route !== ui.page) {
+        navigate(route);
+      }
+    });
+
     // Check existing login session (Supabase Auth hybrid or localStorage fallback)
+    const initialHashRoute = parseHashRoute();
+    if (initialHashRoute && ROUTE_PERMISSIONS[initialHashRoute]) {
+      pendingRoute = initialHashRoute;
+    }
+    const authScreenFallback = (initialHashRoute && PUBLIC_AUTH_ROUTES.includes(initialHashRoute))
+      ? initialHashRoute
+      : "login";
+
     if (isSupaActive()) {
       window.SIAP_SUPA.init({
         onPasswordRecovery: () => {
           openSupabaseRecoveryModal();
+        },
+        onSignedOut: () => {
+          currentSession = null;
+          pendingRoute = null;
+          ui.page = "dashboard";
+          closeModal(true);
+          showLoginScreen("login");
+          showToast("Sesi login Anda telah berakhir. Silakan masuk kembali.");
         }
       }).then((boot) => {
         if (boot.recovery) {
-          showLoginScreen();
+          showLoginScreen("login");
           openSupabaseRecoveryModal();
         } else if (boot.session) {
           enterApp(boot.session);
         } else {
-          showLoginScreen();
+          showLoginScreen(authScreenFallback);
         }
       }).catch((err) => {
         console.warn("Supabase init error:", err);
-        showLoginScreen();
+        showLoginScreen("login");
       });
     } else {
       const savedSession = window.SIAP_AUTH ? window.SIAP_AUTH.getSession() : null;
       if (savedSession) {
         enterApp(savedSession);
       } else {
-        showLoginScreen();
+        showLoginScreen(authScreenFallback);
       }
     }
   }

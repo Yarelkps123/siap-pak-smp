@@ -171,13 +171,29 @@
     return cachedSession;
   }
 
+  function isRecoveryUrl() {
+    const hashStr = String(window.location.hash || "");
+    const searchStr = String(window.location.search || "");
+    return hashStr.includes("type=recovery") || searchStr.includes("type=recovery");
+  }
+
+  function hasAuthCallbackUrl() {
+    const hashStr = String(window.location.hash || "");
+    const searchStr = String(window.location.search || "");
+    return (
+      hashStr.includes("access_token=") ||
+      hashStr.includes("type=recovery") ||
+      hashStr.includes("type=signup") ||
+      searchStr.includes("code=") ||
+      searchStr.includes("type=recovery")
+    );
+  }
+
   async function init(callbacks) {
     const sb = getClient();
     if (!sb) return { active: false, session: null, recovery: false };
 
-    const hashStr = String(window.location.hash || "");
-    const searchStr = String(window.location.search || "");
-    if (hashStr.includes("type=recovery") || searchStr.includes("type=recovery")) {
+    if (isRecoveryUrl()) {
       recoveryMode = true;
     }
 
@@ -194,10 +210,18 @@
         if (callbacks && typeof callbacks.onPasswordRecovery === "function") {
           callbacks.onPasswordRecovery(cachedSession);
         }
+      } else if (event === "TOKEN_REFRESHED") {
+        if (supaSession && cachedSession) {
+          cachedSession = { ...cachedSession, accessToken: supaSession.access_token || "" };
+        }
       } else if (event === "SIGNED_OUT") {
+        const hadSession = !!cachedSession;
         cachedSession = null;
         cachedUsers = [];
         recoveryMode = false;
+        if (hadSession && callbacks && typeof callbacks.onSignedOut === "function") {
+          callbacks.onSignedOut();
+        }
       }
     });
 
@@ -207,7 +231,15 @@
       return { active: true, session: null, recovery: recoveryMode };
     }
 
-    const prof = await fetchProfileById(data.session.user.id);
+    // Validasi ulang token ke server Auth (mencegah sesi basi dari user yang sudah dihapus/dicabut)
+    const { data: verifiedUser, error: verifyErr } = await sb.auth.getUser(data.session.access_token);
+    if (verifyErr || !verifiedUser || !verifiedUser.user) {
+      await sb.auth.signOut();
+      cachedSession = null;
+      return { active: true, session: null, recovery: false };
+    }
+
+    const prof = await fetchProfileById(verifiedUser.user.id);
     if (!prof || !prof.aktif) {
       await sb.auth.signOut();
       cachedSession = null;
@@ -545,6 +577,8 @@
     getCachedUsers,
     getSession,
     logout,
-    isRecoveryMode: () => recoveryMode
+    isRecoveryMode: () => recoveryMode,
+    isRecoveryUrl,
+    hasAuthCallbackUrl
   };
 })();

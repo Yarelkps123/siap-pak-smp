@@ -52,8 +52,9 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 - `styles.css` — Tema visual responsif, workspace bar, layout editor & gaya cetak
 - `data.js` — Data awal CP, TP, Prota, Prosem, KKTP (Kelas VII–IX) & default layout
 - `auth.js` — Template manajemen akun lokal (`admin`, `mgmp`, `user`, `pengawas`) & registrasi fallback
-- `supabase-config.js` — Konfigurasi URL & `anon` key proyek Supabase (mode hybrid)
-- `supabase-auth.js` — Integrasi login, registrasi email, **Lupa Password email otomatis**, dan pembaruan profil Supabase Auth
+- `supabase-config.js` — Konfigurasi URL & publishable key proyek Supabase (mode hybrid; sudah terhubung ke proyek aktif)
+- `supabase-auth.js` — Integrasi login, registrasi email, **validasi token `getUser()`**, **Lupa Password email otomatis**, deteksi *sign-out* lintas tab, dan pembaruan profil Supabase Auth (SDK dipin ke `@supabase/supabase-js@2.121.0`)
+- Protected hash routing (`#/login`, `#/register`, `#/forgot`, `#/dashboard`, `#/cp`, `#/tp`, `#/atp`, `#/kktp`, `#/modul`, `#/prota`, `#/prosem`, `#/users`, `#/identitas`) dengan guard peran *fail-closed* di `app.js`
 - `supabase-auth-setup.sql` — Schema `private`, helper anti-rekursi, index RLS, hak akses kolom, trigger perlindungan kolom sensitif, tabel `audit_logs`, & policy RLS lengkap untuk **seluruh 13 tabel**
 - `supabase/functions/` — **Supabase Edge Functions** (operasi sensitif di server memakai `SUPABASE_SERVICE_ROLE_KEY`, tidak pernah di browser):
   - `auth-login-email` — login via username tanpa RPC publik (anti enumerasi email)
