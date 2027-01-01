@@ -2971,11 +2971,11 @@
           </div>
           <div class="form-field">
             <label>Kata Sandi Baru *</label>
-            <input type="password" class="input" id="chgNewPwd" required minlength="4" autocomplete="new-password" placeholder="Minimal 4 karakter">
+            <input type="password" class="input" id="chgNewPwd" required minlength="${isSupaActive() ? 8 : 4}" autocomplete="new-password" placeholder="${isSupaActive() ? "Min. 8 karakter (A-Z, a-z, 0-9)" : "Minimal 4 karakter"}">
           </div>
           <div class="form-field">
             <label>Konfirmasi Sandi Baru *</label>
-            <input type="password" class="input" id="chgConfirmPwd" required minlength="4" autocomplete="new-password" placeholder="Ulangi kata sandi baru">
+            <input type="password" class="input" id="chgConfirmPwd" required minlength="${isSupaActive() ? 8 : 4}" autocomplete="new-password" placeholder="Ulangi kata sandi baru">
           </div>
         </form>
       `,
@@ -3060,18 +3060,18 @@
         <div class="callout callout-navy" style="margin-bottom:14px;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <div>
-            Tautan pemulihan dari email Anda telah diverifikasi oleh <strong>Supabase Auth</strong>. Silakan buat kata sandi baru minimal <strong>6 karakter</strong>.
+            Tautan pemulihan dari email Anda telah diverifikasi oleh <strong>Supabase Auth</strong>. Buat kata sandi baru minimal <strong>8 karakter</strong> (kombinasi huruf besar, huruf kecil, angka) — otomatis diperiksa terhadap daftar sandi bocor (HaveIBeenPwned k-Anonymity).
           </div>
         </div>
         <div id="recPwdError" class="login-error" style="display:none;margin-bottom:12px;"></div>
         <form id="recPwdForm" class="form-grid">
           <div class="form-field full">
             <label>Kata Sandi Baru *</label>
-            <input type="password" class="input" id="recNewPwd" required minlength="6" autocomplete="new-password" placeholder="Minimal 6 karakter">
+            <input type="password" class="input" id="recNewPwd" required minlength="8" autocomplete="new-password" placeholder="Min. 8 karakter (A-Z, a-z, 0-9)">
           </div>
           <div class="form-field full">
             <label>Konfirmasi Kata Sandi Baru *</label>
-            <input type="password" class="input" id="recConfirmPwd" required minlength="6" autocomplete="new-password" placeholder="Ulangi kata sandi baru">
+            <input type="password" class="input" id="recConfirmPwd" required minlength="8" autocomplete="new-password" placeholder="Ulangi kata sandi baru">
           </div>
         </form>
       `,
@@ -3207,8 +3207,8 @@
     }
     const regPwd = document.getElementById("regPassword");
     const regConf = document.getElementById("regConfirm");
-    if (supaOn && regPwd) regPwd.placeholder = "min. 6 karakter";
-    if (supaOn && regConf) regConf.placeholder = "min. 6 karakter";
+    if (supaOn && regPwd) { regPwd.placeholder = "min. 8 (A-Z, a-z, 0-9)"; regPwd.minLength = 8; }
+    if (supaOn && regConf) { regConf.placeholder = "ulangi sandi"; regConf.minLength = 8; }
   }
 
   function showLoginScreen(initialMode) {

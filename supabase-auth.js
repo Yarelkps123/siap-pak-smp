@@ -106,6 +106,64 @@
     return msg || "Terjadi kesalahan saat menghubungi server Supabase Auth.";
   }
 
+  // Pemeriksaan kekuatan sandi & proteksi sandi bocor (HaveIBeenPwned k-Anonymity)
+  // Gratis & bekerja pada Supabase Free Plan (hanya mengirim 5 karakter awal SHA-1).
+  async function checkLeakedPasswordHibp(password) {
+    try {
+      if (!window.crypto || !window.crypto.subtle || typeof fetch !== "function") {
+        return { checked: false, leaked: false, count: 0 };
+      }
+      const enc = new TextEncoder().encode(String(password));
+      const buf = await window.crypto.subtle.digest("SHA-1", enc);
+      const hex = Array.from(new Uint8Array(buf))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("")
+        .toUpperCase();
+      const prefix = hex.slice(0, 5);
+      const suffix = hex.slice(5);
+
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+      const resp = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
+        method: "GET",
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (timer) clearTimeout(timer);
+      if (!resp.ok) return { checked: false, leaked: false, count: 0 };
+
+      const text = await resp.text();
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const parts = lines[i].split(":");
+        if (parts[0] && parts[0].trim().toUpperCase() === suffix) {
+          return { checked: true, leaked: true, count: parseInt(parts[1] || "1", 10) || 1 };
+        }
+      }
+      return { checked: true, leaked: false, count: 0 };
+    } catch (e) {
+      // Fail-open jika jaringan sekolah memblokir API eksternal
+      return { checked: false, leaked: false, count: 0 };
+    }
+  }
+
+  async function validateNewPassword(password) {
+    const pwd = String(password || "");
+    if (pwd.length < 8) {
+      return { ok: false, message: "Kata sandi minimal 8 karakter (disarankan kombinasi huruf besar, huruf kecil, angka, dan simbol)." };
+    }
+    if (!/[a-z]/.test(pwd) || !/[A-Z]/.test(pwd) || !/[0-9]/.test(pwd)) {
+      return { ok: false, message: "Kata sandi wajib mengandung kombinasi huruf besar, huruf kecil, dan angka." };
+    }
+    const hibp = await checkLeakedPasswordHibp(pwd);
+    if (hibp.leaked) {
+      return {
+        ok: false,
+        message: `Kata sandi ini pernah ditemukan dalam kebocoran data publik (${hibp.count.toLocaleString("id-ID")}×). Demi keamanan, pilih kata sandi lain yang unik.`
+      };
+    }
+    return { ok: true, hibpChecked: hibp.checked };
+  }
+
   async function invokeFunction(name, body, requireAuth) {
     const sb = getClient();
     if (!sb) return { ok: false, message: "Supabase Auth belum dikonfigurasi." };
@@ -338,11 +396,12 @@
     if (uClean.length < 3) {
       return { ok: false, message: "Username minimal 3 karakter." };
     }
-    if (String(password).length < 6) {
-      return { ok: false, message: "Kata sandi minimal 6 karakter." };
-    }
     if (password !== confirmPassword) {
       return { ok: false, message: "Konfirmasi kata sandi tidak cocok." };
+    }
+    const pwdCheck = await validateNewPassword(password);
+    if (!pwdCheck.ok) {
+      return pwdCheck;
     }
 
     const safeRole = role === "pengawas" ? "pengawas" : "user";
@@ -410,11 +469,12 @@
   async function completePasswordRecovery(newPassword, confirmPassword) {
     const sb = getClient();
     if (!sb) return { ok: false, message: "Supabase Auth belum dikonfigurasi." };
-    if (!newPassword || String(newPassword).length < 6) {
-      return { ok: false, message: "Kata sandi baru minimal 6 karakter." };
-    }
     if (newPassword !== confirmPassword) {
       return { ok: false, message: "Konfirmasi kata sandi baru tidak cocok." };
+    }
+    const pwdCheck = await validateNewPassword(newPassword);
+    if (!pwdCheck.ok) {
+      return pwdCheck;
     }
     const { data, error } = await sb.auth.updateUser({ password: String(newPassword) });
     if (error) return { ok: false, message: translateAuthError(error) };
@@ -445,14 +505,15 @@
     if (!oldPassword || !newPassword) {
       return { ok: false, message: "Kata sandi lama dan baru wajib diisi." };
     }
-    if (String(newPassword).length < 6) {
-      return { ok: false, message: "Kata sandi baru minimal 6 karakter." };
-    }
     if (newPassword !== confirmPassword) {
       return { ok: false, message: "Konfirmasi kata sandi baru tidak cocok." };
     }
     if (oldPassword === newPassword) {
       return { ok: false, message: "Kata sandi baru harus berbeda dari kata sandi sebelumnya." };
+    }
+    const pwdCheck = await validateNewPassword(newPassword);
+    if (!pwdCheck.ok) {
+      return pwdCheck;
     }
 
     // Verifikasi kata sandi lama sebelum mengganti
@@ -570,6 +631,7 @@
     requestPasswordReset,
     completePasswordRecovery,
     changeOwnPassword,
+    validateNewPassword,
     updateProfile,
     sendAdminResetLink,
     deleteUserAccount,
