@@ -56,6 +56,7 @@ Aplikasi web ringan tanpa perlu instalasi backend/Node.js. Cukup buka `index.htm
 - `supabase-auth.js` — Integrasi login, registrasi email, **validasi token `getUser()`**, **proteksi sandi bocor (HaveIBeenPwned k-Anonymity, gratis)** & kebijakan sandi kuat (min. 8 karakter `A-Z`, `a-z`, `0-9`), **Lupa Password email otomatis**, deteksi *sign-out* lintas tab, dan pembaruan profil Supabase Auth (SDK dipin ke `@supabase/supabase-js@2.121.0`)
 - Protected hash routing (`#/login`, `#/register`, `#/forgot`, `#/dashboard`, `#/cp`, `#/tp`, `#/atp`, `#/kktp`, `#/modul`, `#/prota`, `#/prosem`, `#/users`, `#/identitas`) dengan guard peran *fail-closed* di `app.js`
 - `supabase-auth-setup.sql` — Schema `private`, helper anti-rekursi, index RLS, hak akses kolom, trigger perlindungan kolom sensitif, tabel `audit_logs`, & policy RLS lengkap untuk **seluruh 13 tabel**
+- `supabase-workspace-sync.sql` — Kolom snapshot `workspaces.state_json JSONB`, baca publik terbatas `mgmp_units(id, nama)`, trigger `sync_profile_to_workspace`, & dukungan **Pengawas Global (`mgmp_id = 'all'`)** agar Pengawas dapat membaca seluruh file guru secara online lintas perangkat (tetap *Read-Only* penuh di PostgreSQL RLS)
 - `supabase/functions/` — **Supabase Edge Functions** (operasi sensitif di server memakai `SUPABASE_SERVICE_ROLE_KEY`, tidak pernah di browser):
   - `auth-login-email` — login via username tanpa RPC publik (anti enumerasi email)
   - `password-reset-request` — kirim link reset email dengan pesan netral anti-enumerasi & allowlist origin

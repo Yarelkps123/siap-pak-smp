@@ -63,6 +63,10 @@
   let authScreenMode = "login"; // 'login' | 'register' | 'forgot'
   let modalLocked = false;
   let pendingRoute = null;
+  let cloudSyncStatus = "idle"; // 'idle' | 'local' | 'saving' | 'synced' | 'needs-sql' | 'error'
+  let cloudSyncNote = "";
+  let cloudSaveTimer = null;
+  let cloudSchemaReady = true;
 
   // Protected Route Registry (fail-closed role-based access control)
   const PUBLIC_AUTH_ROUTES = ["login", "register", "forgot"];
@@ -222,6 +226,138 @@
     }
     syncBrandLogos();
     if (toastMsg) showToast(toastMsg);
+    if (isSupaActive() && !isPengawas() && activeWorkspaceId === getOwnWorkspaceId()) {
+      scheduleCloudSave();
+    }
+  }
+
+  function renderCloudStatusPill() {
+    if (!isSupaActive()) {
+      return `<span class="cloud-sync-pill is-local" title="Data tersimpan di browser perangkat ini">Lokal</span>`;
+    }
+    if (cloudSyncStatus === "saving") {
+      return `<span class="cloud-sync-pill is-saving" title="Menyinkronkan ke database Supabase">↻ Menyimpan...</span>`;
+    }
+    if (cloudSyncStatus === "synced") {
+      return `<span class="cloud-sync-pill is-synced" title="${esc(cloudSyncNote || "Tersinkron ke Supabase Cloud")}">☁ Tersinkron</span>`;
+    }
+    if (cloudSyncStatus === "needs-sql") {
+      return `<span class="cloud-sync-pill is-warn" title="${esc(cloudSyncNote || "Jalankan supabase-workspace-sync.sql di Supabase SQL Editor")}">⚠ Perlu SQL Sync</span>`;
+    }
+    if (cloudSyncStatus === "error") {
+      return `<span class="cloud-sync-pill is-warn" title="${esc(cloudSyncNote || "Gagal sinkronisasi ke cloud")}">⚠ Belum Tersinkron</span>`;
+    }
+    return `<span class="cloud-sync-pill is-local" title="${esc(cloudSyncNote || "Belum disimpan ke cloud")}">☁ Cloud Siap</span>`;
+  }
+
+  function scheduleCloudSave() {
+    if (!isSupaActive() || isPengawas() || activeWorkspaceId !== getOwnWorkspaceId()) return;
+    if (!cloudSchemaReady) return;
+    cloudSyncStatus = "saving";
+    if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = setTimeout(() => {
+      syncActiveWorkspaceToCloud(false);
+    }, 1500);
+    const bar = document.getElementById("workspaceBar");
+    if (bar && bar.style.display !== "none") {
+      const oldPill = bar.querySelector(".cloud-sync-pill");
+      if (oldPill) oldPill.outerHTML = renderCloudStatusPill();
+    }
+  }
+
+  async function syncActiveWorkspaceToCloud(showFeedback) {
+    if (!isSupaActive() || isPengawas() || activeWorkspaceId !== getOwnWorkspaceId()) return;
+    const isMaster = isAdmin() && activeWorkspaceId === "master";
+    cloudSyncStatus = "saving";
+    const bar = document.getElementById("workspaceBar");
+    if (bar) {
+      const oldPill = bar.querySelector(".cloud-sync-pill");
+      if (oldPill) oldPill.outerHTML = renderCloudStatusPill();
+    }
+    const res = await window.SIAP_SUPA.saveCloudWorkspace(isMaster, state);
+    if (res.ok) {
+      cloudSchemaReady = true;
+      cloudSyncStatus = "synced";
+      cloudSyncNote = "Tersimpan di Supabase Cloud (" + new Date(res.updatedAt || Date.now()).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) + ")";
+      if (showFeedback) showToast("Perangkat ajar berhasil disimpan ke Supabase Cloud.");
+    } else if (res.schemaReady === false) {
+      cloudSchemaReady = false;
+      cloudSyncStatus = "needs-sql";
+      cloudSyncNote = res.message || "Jalankan supabase-workspace-sync.sql di Supabase SQL Editor.";
+      if (showFeedback) showToast(cloudSyncNote);
+    } else {
+      cloudSyncStatus = "error";
+      cloudSyncNote = res.message || "Gagal menyimpan ke Supabase Cloud.";
+      if (showFeedback) showToast(cloudSyncNote);
+    }
+    renderWorkspaceBar();
+  }
+
+  async function pullWorkspaceFromCloud(wsId, showFeedback) {
+    if (!isSupaActive()) return false;
+    const res = await window.SIAP_SUPA.fetchCloudWorkspace(wsId);
+    if (!res.ok) {
+      if (res.schemaReady === false) {
+        cloudSchemaReady = false;
+        cloudSyncStatus = "needs-sql";
+        cloudSyncNote = res.message;
+      } else {
+        cloudSyncStatus = "error";
+        cloudSyncNote = res.message || "Gagal memuat dari cloud.";
+      }
+      if (showFeedback) showToast(cloudSyncNote);
+      renderWorkspaceBar();
+      return false;
+    }
+    cloudSchemaReady = true;
+    if (res.data && res.data.tpList && res.data.elemen && res.data.identity) {
+      state = ensureStateShape(res.data);
+      // Simpan salinan lokal untuk pemilik (bukan Pengawas — agar tidak ada cache data guru di browser Pengawas)
+      if (!isPengawas() && activeWorkspaceId === getOwnWorkspaceId()) {
+        const key = (isAdmin() && wsId === "master") ? MASTER_KEY : (WS_PREFIX + wsId);
+        try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {}
+      }
+      cloudSyncStatus = "synced";
+      cloudSyncNote = "Dimuat dari Supabase Cloud" + (res.updatedAt ? ` (${new Date(res.updatedAt).toLocaleDateString("id-ID")})` : "");
+      if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
+      if (showFeedback) showToast("Data terbaru berhasil dimuat dari Supabase Cloud.");
+      renderCurrentPage();
+      return true;
+    }
+    cloudSyncStatus = "local";
+    cloudSyncNote = "Guru/akun ini belum menyimpan perangkat ajar ke cloud.";
+    if (showFeedback) showToast(cloudSyncNote);
+    renderWorkspaceBar();
+    return false;
+  }
+
+  async function populateRegMgmpDropdown() {
+    const sel = document.getElementById("regMgmp");
+    if (!sel) return;
+    const defaultName = "MGMP PAK SMP Kab. Kapuas";
+    let units = [{ id: "mgmp-kapuas", nama: defaultName }];
+    if (isSupaActive() && typeof window.SIAP_SUPA.listPublicMgmpUnits === "function") {
+      units = await window.SIAP_SUPA.listPublicMgmpUnits();
+    } else if (window.SIAP_AUTH && typeof window.SIAP_AUTH.listMgmpUnits === "function") {
+      units = window.SIAP_AUTH.listMgmpUnits();
+    }
+    const prev = sel.value;
+    const seen = new Set();
+    const opts = [];
+    units.forEach(u => {
+      const n = String(u.nama || "").trim();
+      if (!n || u.id === "all" || seen.has(n.toLowerCase())) return;
+      seen.add(n.toLowerCase());
+      opts.push(`<option value="${esc(n)}">${esc(n)}</option>`);
+    });
+    if (!seen.has(defaultName.toLowerCase())) {
+      opts.unshift(`<option value="${esc(defaultName)}">${esc(defaultName)}</option>`);
+    }
+    opts.push(`<option value="__other__">+ Wilayah MGMP Lainnya...</option>`);
+    sel.innerHTML = opts.join("");
+    if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+      sel.value = prev;
+    }
   }
 
   function loadMasterTemplate() {
@@ -351,6 +487,138 @@
     if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
     updateSidebarSummary();
     if (toastMsg) showToast(toastMsg);
+    if (isSupaActive() && !isPengawas() && activeWorkspaceId === getOwnWorkspaceId()) {
+      scheduleCloudSave();
+    }
+  }
+
+  function renderCloudStatusPill() {
+    if (!isSupaActive()) {
+      return `<span class="cloud-sync-pill is-local" title="Data tersimpan di browser perangkat ini">Lokal</span>`;
+    }
+    if (cloudSyncStatus === "saving") {
+      return `<span class="cloud-sync-pill is-saving" title="Menyinkronkan ke database Supabase">↻ Menyimpan...</span>`;
+    }
+    if (cloudSyncStatus === "synced") {
+      return `<span class="cloud-sync-pill is-synced" title="${esc(cloudSyncNote || "Tersinkron ke Supabase Cloud")}">☁ Tersinkron</span>`;
+    }
+    if (cloudSyncStatus === "needs-sql") {
+      return `<span class="cloud-sync-pill is-warn" title="${esc(cloudSyncNote || "Jalankan supabase-workspace-sync.sql di Supabase SQL Editor")}">⚠ Perlu SQL Sync</span>`;
+    }
+    if (cloudSyncStatus === "error") {
+      return `<span class="cloud-sync-pill is-warn" title="${esc(cloudSyncNote || "Gagal sinkronisasi ke cloud")}">⚠ Belum Tersinkron</span>`;
+    }
+    return `<span class="cloud-sync-pill is-local" title="${esc(cloudSyncNote || "Belum disimpan ke cloud")}">☁ Cloud Siap</span>`;
+  }
+
+  function scheduleCloudSave() {
+    if (!isSupaActive() || isPengawas() || activeWorkspaceId !== getOwnWorkspaceId()) return;
+    if (!cloudSchemaReady) return;
+    cloudSyncStatus = "saving";
+    if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = setTimeout(() => {
+      syncActiveWorkspaceToCloud(false);
+    }, 1500);
+    const bar = document.getElementById("workspaceBar");
+    if (bar && bar.style.display !== "none") {
+      const oldPill = bar.querySelector(".cloud-sync-pill");
+      if (oldPill) oldPill.outerHTML = renderCloudStatusPill();
+    }
+  }
+
+  async function syncActiveWorkspaceToCloud(showFeedback) {
+    if (!isSupaActive() || isPengawas() || activeWorkspaceId !== getOwnWorkspaceId()) return;
+    const isMaster = isAdmin() && activeWorkspaceId === "master";
+    cloudSyncStatus = "saving";
+    const bar = document.getElementById("workspaceBar");
+    if (bar) {
+      const oldPill = bar.querySelector(".cloud-sync-pill");
+      if (oldPill) oldPill.outerHTML = renderCloudStatusPill();
+    }
+    const res = await window.SIAP_SUPA.saveCloudWorkspace(isMaster, state);
+    if (res.ok) {
+      cloudSchemaReady = true;
+      cloudSyncStatus = "synced";
+      cloudSyncNote = "Tersimpan di Supabase Cloud (" + new Date(res.updatedAt || Date.now()).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) + ")";
+      if (showFeedback) showToast("Perangkat ajar berhasil disimpan ke Supabase Cloud.");
+    } else if (res.schemaReady === false) {
+      cloudSchemaReady = false;
+      cloudSyncStatus = "needs-sql";
+      cloudSyncNote = res.message || "Jalankan supabase-workspace-sync.sql di Supabase SQL Editor.";
+      if (showFeedback) showToast(cloudSyncNote);
+    } else {
+      cloudSyncStatus = "error";
+      cloudSyncNote = res.message || "Gagal menyimpan ke Supabase Cloud.";
+      if (showFeedback) showToast(cloudSyncNote);
+    }
+    renderWorkspaceBar();
+  }
+
+  async function pullWorkspaceFromCloud(wsId, showFeedback) {
+    if (!isSupaActive()) return false;
+    const res = await window.SIAP_SUPA.fetchCloudWorkspace(wsId);
+    if (!res.ok) {
+      if (res.schemaReady === false) {
+        cloudSchemaReady = false;
+        cloudSyncStatus = "needs-sql";
+        cloudSyncNote = res.message;
+      } else {
+        cloudSyncStatus = "error";
+        cloudSyncNote = res.message || "Gagal memuat dari cloud.";
+      }
+      if (showFeedback) showToast(cloudSyncNote);
+      renderWorkspaceBar();
+      return false;
+    }
+    cloudSchemaReady = true;
+    if (res.data && res.data.tpList && res.data.elemen && res.data.identity) {
+      state = ensureStateShape(res.data);
+      // Simpan salinan lokal untuk pemilik (bukan Pengawas — agar tidak ada cache data guru di browser Pengawas)
+      if (!isPengawas() && activeWorkspaceId === getOwnWorkspaceId()) {
+        const key = (isAdmin() && wsId === "master") ? MASTER_KEY : (WS_PREFIX + wsId);
+        try { localStorage.setItem(key, JSON.stringify(state)); } catch (e) {}
+      }
+      cloudSyncStatus = "synced";
+      cloudSyncNote = "Dimuat dari Supabase Cloud" + (res.updatedAt ? ` (${new Date(res.updatedAt).toLocaleDateString("id-ID")})` : "");
+      if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
+      if (showFeedback) showToast("Data terbaru berhasil dimuat dari Supabase Cloud.");
+      renderCurrentPage();
+      return true;
+    }
+    cloudSyncStatus = "local";
+    cloudSyncNote = "Guru/akun ini belum menyimpan perangkat ajar ke cloud.";
+    if (showFeedback) showToast(cloudSyncNote);
+    renderWorkspaceBar();
+    return false;
+  }
+
+  async function populateRegMgmpDropdown() {
+    const sel = document.getElementById("regMgmp");
+    if (!sel) return;
+    const defaultName = "MGMP PAK SMP Kab. Kapuas";
+    let units = [{ id: "mgmp-kapuas", nama: defaultName }];
+    if (isSupaActive() && typeof window.SIAP_SUPA.listPublicMgmpUnits === "function") {
+      units = await window.SIAP_SUPA.listPublicMgmpUnits();
+    } else if (window.SIAP_AUTH && typeof window.SIAP_AUTH.listMgmpUnits === "function") {
+      units = window.SIAP_AUTH.listMgmpUnits();
+    }
+    const prev = sel.value;
+    const seen = new Set();
+    const opts = [];
+    units.forEach(u => {
+      const n = String(u.nama || "").trim();
+      if (!n || u.id === "all" || seen.has(n.toLowerCase())) return;
+      seen.add(n.toLowerCase());
+      opts.push(`<option value="${esc(n)}">${esc(n)}</option>`);
+    });
+    if (!seen.has(defaultName.toLowerCase())) {
+      opts.unshift(`<option value="${esc(defaultName)}">${esc(defaultName)}</option>`);
+    }
+    opts.push(`<option value="__other__">+ Wilayah MGMP Lainnya...</option>`);
+    sel.innerHTML = opts.join("");
+    if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+      sel.value = prev;
+    }
   }
 
   // ==================== HELPERS ====================
@@ -625,9 +893,11 @@
 
     const unitOpts = units.map(u => `<option value="${esc(u)}" ${activeUnitFilter === u ? "selected" : ""}>${esc(u)}</option>`).join("");
     const guruOpts = filteredGurus.map(g => {
-      const exists = hasUserWorkspace(g.id);
+      const hasCloud = isSupaActive() && window.SIAP_SUPA.hasCloudWorkspace(g.id);
+      const existsLocal = !isSupaActive() && hasUserWorkspace(g.id);
+      const statusTag = hasCloud ? "Cloud" : existsLocal ? "Aktif" : "Default";
       const unitLabel = g.sekolah ? ` — ${g.sekolah}` : "";
-      return `<option value="${esc(g.id)}" ${activeWorkspaceId === g.id ? "selected" : ""}>${esc(g.nama)}${esc(unitLabel)} (${exists ? "Aktif" : "Default"})</option>`;
+      return `<option value="${esc(g.id)}" ${activeWorkspaceId === g.id ? "selected" : ""}>${esc(g.nama)}${esc(unitLabel)} (${statusTag})</option>`;
     }).join("");
 
     return `
@@ -662,6 +932,8 @@
           }</span>
         </div>
         <div class="workspace-bar-right">
+          ${renderCloudStatusPill()}
+          ${isMaster ? `<button type="button" class="btn btn-sm" id="btnSaveCloudBar" title="Simpan Master Template ke Supabase Cloud">☁ Simpan</button>` : `<button type="button" class="btn btn-sm" id="btnRefreshCloudBar" title="Muat ulang data terbaru guru dari cloud">↻ Muat Cloud</button>`}
           ${buildUnitAndGuruSelectors(gurusInScope, `<option value="master" ${isMaster ? "selected" : ""}>Master Template (Bank Baku)</option>`)}
         </div>
       `;
@@ -677,22 +949,28 @@
           }</span>
         </div>
         <div class="workspace-bar-right">
-          ${isOwn ? `<button type="button" class="btn btn-sm" id="btnCloneFromMasterBar">↻ Salin Master</button>` : ""}
+          ${renderCloudStatusPill()}
+          ${isOwn
+            ? `<button type="button" class="btn btn-sm" id="btnSaveCloudBar" title="Simpan ke Supabase Cloud">☁ Simpan</button><button type="button" class="btn btn-sm" id="btnCloneFromMasterBar">↻ Salin Master</button>`
+            : `<button type="button" class="btn btn-sm" id="btnRefreshCloudBar" title="Muat ulang data terbaru guru dari cloud">↻ Muat Cloud</button>`}
           ${buildUnitAndGuruSelectors(gurusInScope, `<option value="${esc(currentSession.userId)}" ${isOwn ? "selected" : ""}>Ruang Kerja MGMP Saya</option>`)}
         </div>
       `;
     } else if (isPengawas()) {
       bar.classList.add("is-pengawas");
       const activeGuru = gurusInScope.find(g => g.id === activeWorkspaceId);
+      const isGlobal = currentSession.mgmpId === "all";
       bar.innerHTML = `
         <div class="workspace-bar-left">
-          <span class="workspace-pill">Pengawas • Baca Saja</span>
+          <span class="workspace-pill">${isGlobal ? "Pengawas Global • Baca" : "Pengawas • Baca Saja"}</span>
           <span>${activeGuru
             ? `Membaca: <strong>${esc(activeGuru.nama)}</strong> (${esc(activeGuru.sekolah || "Tanpa unit")})`
             : `Menampilkan <strong>Master Template</strong> • Pilih Unit Tugas / Nama Guru di kanan.`
           }</span>
         </div>
         <div class="workspace-bar-right">
+          ${renderCloudStatusPill()}
+          ${isSupaActive() ? `<button type="button" class="btn btn-sm" id="btnRefreshCloudBar" title="Muat ulang data terbaru guru dari cloud">↻ Muat Cloud</button>` : ""}
           ${buildUnitAndGuruSelectors(gurusInScope, `<option value="master" ${activeWorkspaceId === "master" ? "selected" : ""}>Master Template (Standar Nasional)</option>`)}
         </div>
       `;
@@ -704,6 +982,8 @@
           <span><strong>${esc(currentSession.nama)}</strong> • ${esc(currentSession.mgmpNama || "MGMP PAK SMP")}${clonedAt ? ` • Disalin (${esc(clonedAt)})` : ""}.</span>
         </div>
         <div class="workspace-bar-right">
+          ${renderCloudStatusPill()}
+          ${isSupaActive() ? `<button type="button" class="btn btn-sm" id="btnSaveCloudBar" title="Simpan perangkat ajar ke Supabase Cloud">☁ Simpan</button>` : ""}
           <button type="button" class="btn btn-sm" id="btnCloneFromMasterBar">↻ Salin dari Master Template</button>
         </div>
       `;
@@ -711,7 +991,7 @@
 
     const unitSel = document.getElementById("wsUnitFilterSelect");
     if (unitSel) {
-      unitSel.onchange = () => {
+      unitSel.onchange = async () => {
         activeUnitFilter = unitSel.value;
         const nextGurus = activeUnitFilter === "all"
           ? gurusInScope
@@ -720,6 +1000,7 @@
           activeWorkspaceId = nextGurus[0].id;
           state = loadWorkspaceById(activeWorkspaceId);
           ui.modulTpId = null;
+          if (isSupaActive()) await pullWorkspaceFromCloud(activeWorkspaceId, false);
         }
         renderCurrentPage();
       };
@@ -727,12 +1008,27 @@
 
     const sel = document.getElementById("wsSwitcherSelect");
     if (sel) {
-      sel.onchange = () => {
+      sel.onchange = async () => {
         activeWorkspaceId = sel.value;
         state = loadWorkspaceById(activeWorkspaceId);
         ui.modulTpId = null;
         if (window.SIAP_EXPORT) window.SIAP_EXPORT.applyPrintLayoutCss(state);
         renderCurrentPage();
+        if (isSupaActive()) {
+          await pullWorkspaceFromCloud(activeWorkspaceId, false);
+        }
+      };
+    }
+
+    const btnSaveCloud = document.getElementById("btnSaveCloudBar");
+    if (btnSaveCloud) btnSaveCloud.onclick = () => syncActiveWorkspaceToCloud(true);
+
+    const btnRefreshCloud = document.getElementById("btnRefreshCloudBar");
+    if (btnRefreshCloud) {
+      btnRefreshCloud.onclick = async () => {
+        await window.SIAP_SUPA.refreshUsersCache();
+        await window.SIAP_SUPA.refreshWorkspaceIndex();
+        await pullWorkspaceFromCloud(activeWorkspaceId, true);
       };
     }
 
@@ -2664,7 +2960,7 @@
           </td>
           <td>
             <div>${esc(u.sekolah || "-")}</div>
-            <div class="cell-sub">${esc(u.mgmpNama || "-")}</div>
+            <div class="cell-sub">${u.mgmpId === "all" ? '<span class="badge badge-gold" style="font-size:10px;padding:1px 6px;">Semua Wilayah (Global)</span>' : esc(u.mgmpNama || "-")}</div>
           </td>
           <td class="center">
             <button class="kktp-check ${u.aktif ? "memadai" : "belum"}" data-toggle-user="${u.id}" title="Klik untuk aktif/nonaktifkan akun">
@@ -2813,7 +3109,13 @@
           </div>
           <div class="form-field full">
             <label>Wilayah / MGMP PAK SMP</label>
-            <input class="input" name="mgmpNama" value="${esc(u.mgmpNama || defaultMgmpNama)}" ${isMgmp() ? "readonly" : ""} placeholder="cth: MGMP PAK SMP Kab. Kapuas">
+            <input class="input" name="mgmpNama" id="userMgmpNamaInput" value="${esc(u.mgmpId === "all" ? defaultMgmpNama : (u.mgmpNama || defaultMgmpNama))}" ${isMgmp() ? "readonly" : ""} placeholder="cth: MGMP PAK SMP Kab. Kapuas">
+            ${isAdmin() ? `
+              <label id="pengawasGlobalWrap" style="display:${u.role === "pengawas" ? "inline-flex" : "none"};align-items:center;gap:7px;margin-top:6px;font-size:12px;color:var(--primary-dark);cursor:pointer;">
+                <input type="checkbox" name="pengawasGlobal" ${u.mgmpId === "all" ? "checked" : ""}>
+                <span><strong>Pengawas Global</strong> — baca seluruh guru di semua sekolah &amp; semua wilayah MGMP (Read-Only)</span>
+              </label>
+            ` : ""}
           </div>
           ${(isSupaActive() && isEdit) ? "" : `
           <div class="form-field full">
@@ -2828,6 +3130,13 @@
         <button class="btn btn-primary" id="modalSave">${isEdit ? "Simpan Perubahan" : "Buat Akun"}</button>
       `
     );
+    const roleSelEl = document.querySelector('#userForm select[name="role"]');
+    const globalWrapEl = document.getElementById("pengawasGlobalWrap");
+    if (roleSelEl && globalWrapEl) {
+      roleSelEl.onchange = () => {
+        globalWrapEl.style.display = roleSelEl.value === "pengawas" ? "inline-flex" : "none";
+      };
+    }
     document.getElementById("modalCancel").onclick = closeModal;
     document.getElementById("modalSave").onclick = async () => {
       const form = document.getElementById("userForm");
@@ -2837,14 +3146,16 @@
       const safeRole = isAdmin()
         ? selectedRole
         : (isEdit && u.id === currentSession.userId && u.role === "mgmp" ? "mgmp" : (selectedRole === "pengawas" ? "pengawas" : "user"));
+      const isGlobalPengawas = isAdmin() && safeRole === "pengawas" && fd.get("pengawasGlobal") === "on";
       const payload = {
         username: fd.get("username"),
         nama: fd.get("nama"),
         email: fd.get("email"),
         role: safeRole,
         sekolah: fd.get("sekolah"),
-        mgmpNama: isMgmp() ? currentSession.mgmpNama : fd.get("mgmpNama"),
-        mgmpId: isMgmp() ? currentSession.mgmpId : undefined,
+        globalScope: isGlobalPengawas,
+        mgmpNama: isMgmp() ? currentSession.mgmpNama : (isGlobalPengawas ? "Semua Wilayah MGMP" : fd.get("mgmpNama")),
+        mgmpId: isMgmp() ? currentSession.mgmpId : (isGlobalPengawas ? "all" : undefined),
         password: fd.get("password")
       };
       const saveBtn = document.getElementById("modalSave");
@@ -3159,6 +3470,7 @@
       forgotRes.style.display = "none";
       forgotRes.innerHTML = "";
     }
+    if (isReg) populateRegMgmpDropdown();
     if (!currentSession) syncHashRoute(authScreenMode);
   }
 
@@ -3370,6 +3682,26 @@
       });
     } else if (promptFirstClone) {
       openCloneMasterModal(true);
+    }
+
+    // Muat indeks & snapshot terbaru dari Supabase Cloud secara asinkron
+    if (isSupaActive()) {
+      window.SIAP_SUPA.refreshWorkspaceIndex().then(async (idxRes) => {
+        if (!idxRes.ok && idxRes.schemaReady === false) {
+          cloudSchemaReady = false;
+          cloudSyncStatus = "needs-sql";
+          cloudSyncNote = idxRes.message;
+          renderWorkspaceBar();
+          return;
+        }
+        const loaded = await pullWorkspaceFromCloud(activeWorkspaceId, false);
+        if (!loaded && !isPengawas() && activeWorkspaceId === getOwnWorkspaceId()) {
+          // Belum pernah tersimpan di cloud — tandai siap
+          cloudSyncStatus = "local";
+          cloudSyncNote = "Klik '☁ Simpan' atau edit data untuk menyinkronkan ke cloud.";
+          renderWorkspaceBar();
+        }
+      });
     }
   }
 
@@ -5351,6 +5683,17 @@
       });
     }
 
+    const regMgmpSel = document.getElementById("regMgmp");
+    const regMgmpCustom = document.getElementById("regMgmpCustom");
+    if (regMgmpSel && regMgmpCustom) {
+      regMgmpSel.addEventListener("change", () => {
+        const isOther = regMgmpSel.value === "__other__";
+        regMgmpCustom.style.display = isOther ? "block" : "none";
+        regMgmpCustom.required = isOther;
+        if (isOther) regMgmpCustom.focus();
+      });
+    }
+
     const registerForm = document.getElementById("registerForm");
     if (registerForm) {
       registerForm.addEventListener("submit", async (e) => {
@@ -5362,7 +5705,16 @@
         const email = document.getElementById("regEmail").value.trim();
         const sekolah = document.getElementById("regSekolah").value.trim();
         const mgmpEl = document.getElementById("regMgmp");
-        const mgmpNama = mgmpEl ? mgmpEl.value.trim() : "";
+        const mgmpCustomEl = document.getElementById("regMgmpCustom");
+        const rawMgmp = mgmpEl ? mgmpEl.value.trim() : "";
+        const mgmpNama = (rawMgmp === "__other__" && mgmpCustomEl)
+          ? mgmpCustomEl.value.trim()
+          : rawMgmp;
+        if (!mgmpNama) {
+          errEl.textContent = "Pilih atau tulis nama Wilayah / MGMP PAK SMP.";
+          errEl.style.display = "block";
+          return;
+        }
         const password = document.getElementById("regPassword").value;
         const confirmPassword = document.getElementById("regConfirm").value;
 
@@ -5380,6 +5732,7 @@
         }
         errEl.style.display = "none";
         registerForm.reset();
+        if (regMgmpCustom) { regMgmpCustom.style.display = "none"; regMgmpCustom.required = false; }
         setAuthScreenMode("login");
         setLoginRole(res.user.role);
         document.getElementById("loginUsername").value = isSupaActive() ? res.user.email : res.user.username;

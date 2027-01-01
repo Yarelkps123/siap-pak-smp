@@ -179,8 +179,12 @@
               <input type="text" id="regSekolah" class="input" placeholder="cth: SMP Negeri 1 Kapuas">
             </div>
             <div class="form-field">
-              <label for="regMgmp">Wilayah / MGMP PAK SMP</label>
-              <input type="text" id="regMgmp" class="input" placeholder="cth: MGMP PAK SMP Kab. Kapuas" value="MGMP PAK SMP Kab. Kapuas">
+              <label for="regMgmp">Wilayah / MGMP PAK SMP *</label>
+              <select id="regMgmp" class="select">
+                <option value="MGMP PAK SMP Kab. Kapuas">MGMP PAK SMP Kab. Kapuas</option>
+                <option value="__other__">+ Wilayah MGMP Lainnya...</option>
+              </select>
+              <input type="text" id="regMgmpCustom" class="input" placeholder="Tulis nama wilayah MGMP baru" style="display:none;margin-top:6px;">
             </div>
             <div class="login-reg-row">
               <div class="form-field">

@@ -3165,6 +3165,24 @@ body.pengawas-mode.pengawas-blurred .pengawas-shield {
   background: #6C3B6E;
 }
 
+.cloud-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: #FFFFFF;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.cloud-sync-pill.is-synced { background: var(--sage-soft); border-color: #B7DCCD; color: var(--sage); }
+.cloud-sync-pill.is-saving { background: var(--primary-soft); border-color: #C7D6EA; color: var(--primary); }
+.cloud-sync-pill.is-warn   { background: var(--gold-soft); border-color: #EBD7A7; color: #7A5408; }
+.cloud-sync-pill.is-local  { background: var(--bg-subtle); border-color: var(--border); color: var(--ink-muted); }
+
 .temp-pwd-box {
   background: var(--primary-soft);
   border: 1.5px dashed var(--primary);

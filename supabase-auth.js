@@ -11,6 +11,7 @@
   let client = null;
   let cachedSession = null;
   let cachedUsers = [];
+  let cachedWorkspaceMeta = {}; // owner_id (or "master") -> { id, updated_at, mgmp_id, unit_tugas }
   let recoveryMode = false;
 
   function getConfig() {
@@ -570,6 +571,8 @@
           role: patch.role,
           sekolah: patch.sekolah,
           mgmpNama: patch.mgmpNama,
+          mgmpId: patch.mgmpId,
+          globalScope: patch.globalScope,
           aktif: patch.aktif
         }
       }, true);
@@ -610,6 +613,8 @@
         role: payload.role,
         sekolah: payload.sekolah,
         mgmpNama: payload.mgmpNama,
+        mgmpId: payload.mgmpId,
+        globalScope: payload.globalScope,
         password: payload.password
       }
     }, true);
@@ -630,10 +635,176 @@
     return fnRes;
   }
 
+  async function listPublicMgmpUnits() {
+    const fallback = [{ id: "mgmp-kapuas", nama: "MGMP PAK SMP Kab. Kapuas" }];
+    const sb = getClient();
+    if (!sb) return fallback;
+    try {
+      const { data, error } = await sb
+        .from("mgmp_units")
+        .select("id, nama")
+        .neq("id", "all")
+        .order("nama", { ascending: true });
+      if (error || !Array.isArray(data) || data.length === 0) return fallback;
+      return data.filter(x => x && x.id && x.id !== "all");
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function isMissingStateJsonError(err) {
+    const m = String((err && err.message) || err || "").toLowerCase();
+    return m.includes("state_json") && (m.includes("does not exist") || m.includes("schema cache") || m.includes("could not find"));
+  }
+
+  async function refreshWorkspaceIndex() {
+    const sb = getClient();
+    if (!sb || !cachedSession) return { ok: false, schemaReady: true, map: cachedWorkspaceMeta };
+    const { data, error } = await sb
+      .from("workspaces")
+      .select("id, owner_id, mgmp_id, unit_tugas, is_master, updated_at");
+    if (error) {
+      return { ok: false, schemaReady: !isMissingStateJsonError(error), message: translateAuthError(error), map: cachedWorkspaceMeta };
+    }
+    const nextMap = {};
+    (data || []).forEach(row => {
+      const key = row.is_master ? "master" : row.owner_id;
+      if (key) {
+        nextMap[key] = {
+          id: row.id,
+          ownerId: row.owner_id,
+          mgmpId: row.mgmp_id,
+          unitTugas: row.unit_tugas,
+          isMaster: !!row.is_master,
+          updatedAt: row.updated_at || ""
+        };
+      }
+    });
+    cachedWorkspaceMeta = nextMap;
+    return { ok: true, schemaReady: true, map: cachedWorkspaceMeta };
+  }
+
+  function hasCloudWorkspace(key) {
+    return !!cachedWorkspaceMeta[key];
+  }
+
+  function getCloudWorkspaceMeta(key) {
+    return cachedWorkspaceMeta[key] || null;
+  }
+
+  async function fetchCloudWorkspace(ownerKey) {
+    const sb = getClient();
+    if (!sb || !cachedSession) return { ok: false, schemaReady: true, data: null };
+    const isMaster = ownerKey === "master";
+    let q = sb.from("workspaces").select("id, owner_id, is_master, state_json, updated_at");
+    q = isMaster ? q.eq("is_master", true) : q.eq("owner_id", ownerKey).eq("is_master", false);
+    const { data, error } = await q.maybeSingle();
+    if (error) {
+      if (isMissingStateJsonError(error)) {
+        return { ok: false, schemaReady: false, message: "Kolom state_json belum tersedia. Jalankan supabase-workspace-sync.sql di SQL Editor Supabase." };
+      }
+      return { ok: false, schemaReady: true, message: translateAuthError(error) };
+    }
+    if (!data) return { ok: true, schemaReady: true, data: null, updatedAt: "" };
+    cachedWorkspaceMeta[isMaster ? "master" : data.owner_id] = {
+      id: data.id,
+      ownerId: data.owner_id,
+      isMaster: !!data.is_master,
+      updatedAt: data.updated_at || ""
+    };
+    return { ok: true, schemaReady: true, data: data.state_json || null, updatedAt: data.updated_at || "" };
+  }
+
+  async function saveCloudWorkspace(isMaster, stateObj) {
+    const sb = getClient();
+    if (!sb || !cachedSession) return { ok: false, schemaReady: true, message: "Tidak ada sesi login online." };
+    // Double safety guard: Pengawas dilarang menulis ke cloud (server RLS juga memblokir)
+    if (cachedSession.role === "pengawas") {
+      return { ok: false, schemaReady: true, message: "Akses ditolak: Akun Pengawas hanya dapat membaca." };
+    }
+    if (isMaster && cachedSession.role !== "admin") {
+      return { ok: false, schemaReady: true, message: "Hanya Master Admin yang dapat mengubah Master Template." };
+    }
+    if (!isMaster && !["user", "mgmp"].includes(cachedSession.role)) {
+      return { ok: false, schemaReady: true, message: "Hanya pemilik akun yang dapat menyimpan ruang kerja pribadi." };
+    }
+
+    const idObj = (stateObj && stateObj.identity) || {};
+    const layoutObj = (stateObj && stateObj.layout) || {};
+    const cleanRow = {
+      owner_id: cachedSession.userId,
+      mgmp_id: isMaster ? null : (cachedSession.mgmpId && cachedSession.mgmpId !== "all" ? cachedSession.mgmpId : "mgmp-kapuas"),
+      unit_tugas: String(idObj.sekolah || cachedSession.sekolah || "").trim(),
+      is_master: !!isMaster,
+      sekolah: String(idObj.sekolah || cachedSession.sekolah || "SMP").trim(),
+      instansi: String(idObj.instansi || "PEMERINTAH KABUPATEN / KOTA"),
+      dinas: String(idObj.dinas || "DINAS PENDIDIKAN DAN KEBUDAYAAN"),
+      npsn: idObj.npsn && String(idObj.npsn).trim().length === 8 ? String(idObj.npsn).trim() : null,
+      alamat: idObj.alamat || "",
+      tahun_ajaran: idObj.tahunAjaran || "2026/2027",
+      mapel: idObj.mapel || "Pendidikan Agama Kristen dan Budi Pekerti",
+      alokasi_jp_minggu: Number(idObj.alokasiMinggu) || 2,
+      p5_jp_minggu: Number(idObj.p5Minggu) || 1,
+      kkm_default: Number(idObj.kkmDefault) || 75,
+      kepala_sekolah: idObj.kepalaSekolah || "",
+      nip_kepsek: idObj.nipKepsek || "",
+      nama_guru: idObj.namaGuru || cachedSession.nama || "",
+      nip_guru: idObj.nipGuru || "",
+      kota: idObj.kota || "",
+      tanggal_ttd: idObj.tanggalTtd || "",
+      paper_size: layoutObj.paperSize === "F4" ? "F4" : "A4",
+      orientation: layoutObj.orientation === "portrait" ? "portrait" : "landscape",
+      margin_mm: Number(layoutObj.marginMm) || 12,
+      font_family: layoutObj.fontFamily || "Calibri",
+      font_size_pt: Number(layoutObj.fontSizePt) || 9.5,
+      kop_logo_mode: ["dinas-sekolah", "sekolah", "none"].includes(layoutObj.kopLogoMode) ? layoutObj.kopLogoMode : "dinas-sekolah",
+      state_json: stateObj
+    };
+
+    const existing = cachedWorkspaceMeta[isMaster ? "master" : cachedSession.userId];
+    let resp;
+    if (existing && existing.id) {
+      resp = await sb.from("workspaces").update(cleanRow).eq("id", existing.id).select("id, updated_at").single();
+    } else {
+      // Cari dulu bila baris sudah pernah dibuat dari perangkat lain
+      let findQ = sb.from("workspaces").select("id");
+      findQ = isMaster ? findQ.eq("is_master", true) : findQ.eq("owner_id", cachedSession.userId).eq("is_master", false);
+      const found = await findQ.maybeSingle();
+      if (found.error) {
+        if (isMissingStateJsonError(found.error)) {
+          return { ok: false, schemaReady: false, message: "Kolom state_json belum tersedia. Jalankan supabase-workspace-sync.sql di SQL Editor Supabase." };
+        }
+        return { ok: false, schemaReady: true, message: translateAuthError(found.error) };
+      }
+      if (found.data && found.data.id) {
+        resp = await sb.from("workspaces").update(cleanRow).eq("id", found.data.id).select("id, updated_at").single();
+      } else {
+        resp = await sb.from("workspaces").insert(cleanRow).select("id, updated_at").single();
+      }
+    }
+
+    if (resp.error) {
+      if (isMissingStateJsonError(resp.error)) {
+        return { ok: false, schemaReady: false, message: "Kolom state_json belum tersedia. Jalankan supabase-workspace-sync.sql di SQL Editor Supabase." };
+      }
+      return { ok: false, schemaReady: true, message: translateAuthError(resp.error) };
+    }
+
+    const key = isMaster ? "master" : cachedSession.userId;
+    cachedWorkspaceMeta[key] = {
+      id: resp.data.id,
+      ownerId: isMaster ? null : cachedSession.userId,
+      isMaster: !!isMaster,
+      updatedAt: resp.data.updated_at || new Date().toISOString()
+    };
+    return { ok: true, schemaReady: true, updatedAt: cachedWorkspaceMeta[key].updatedAt };
+  }
+
   async function logout() {
     const sb = getClient();
     cachedSession = null;
     cachedUsers = [];
+    cachedWorkspaceMeta = {};
     recoveryMode = false;
     if (sb) {
       try { await sb.auth.signOut(); } catch (e) {}
@@ -657,6 +828,12 @@
     createUserAccount,
     deleteUserAccount,
     refreshUsersCache,
+    listPublicMgmpUnits,
+    refreshWorkspaceIndex,
+    hasCloudWorkspace,
+    getCloudWorkspaceMeta,
+    fetchCloudWorkspace,
+    saveCloudWorkspace,
     getCachedUsers,
     getSession,
     logout,

@@ -148,7 +148,8 @@ Deno.serve(async (req: Request) => {
 
       let resolvedMgmpId = "all";
       let resolvedMgmpNama = "Semua Wilayah MGMP";
-      if (rawRole !== "admin") {
+      const wantGlobalPengawas = isAdmin && rawRole === "pengawas" && (payload.globalScope === true || payload.mgmpId === "all");
+      if (rawRole !== "admin" && !wantGlobalPengawas) {
         if (isAdmin) {
           resolvedMgmpNama = String(payload.mgmpNama || "").trim() || "MGMP PAK SMP Kab. Kapuas";
           resolvedMgmpId = slugMgmp(resolvedMgmpNama);
@@ -296,12 +297,13 @@ Deno.serve(async (req: Request) => {
         dbPatch.role = nextRole;
       }
 
-      if (isAdmin && patch.mgmpNama !== undefined) {
+      if (isAdmin && (patch.mgmpNama !== undefined || patch.globalScope !== undefined || patch.mgmpId !== undefined)) {
         const effRole = String(dbPatch.role || target.role);
-        if (effRole === "admin") {
+        const wantGlobal = effRole === "admin" || (effRole === "pengawas" && (patch.globalScope === true || patch.mgmpId === "all"));
+        if (wantGlobal) {
           dbPatch.mgmp_id = "all";
         } else {
-          const mgmpNama = String(patch.mgmpNama).trim() || "MGMP PAK SMP Kab. Kapuas";
+          const mgmpNama = String(patch.mgmpNama || "").trim() || "MGMP PAK SMP Kab. Kapuas";
           const slug = slugMgmp(mgmpNama);
           await adminClient.from("mgmp_units").upsert({ id: slug, nama: mgmpNama });
           dbPatch.mgmp_id = slug;
