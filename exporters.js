@@ -482,12 +482,171 @@
     return { mode: "xlsx", filename: fname };
   }
 
+  async function exportModulPptx(tp, modul, state) {
+    if (!window.PptxGenJS) {
+      return {
+        ok: false,
+        message: "Pustaka PptxGenJS belum termuat (pastikan terhubung ke internet lalu muat ulang halaman)."
+      };
+    }
+
+    const id = (state && state.identity) || {};
+    const m = modul || {};
+    const gradeRoman = tp.grade === 7 ? "VII" : tp.grade === 8 ? "VIII" : "IX";
+    const slidesSource = (Array.isArray(m.pptSlides) && m.pptSlides.length > 0)
+      ? m.pptSlides
+      : (window.SIAP_MODUL && window.SIAP_MODUL.buildDefaultSlidesForTp
+        ? window.SIAP_MODUL.buildDefaultSlidesForTp(tp, m, state)
+        : []);
+    const videos = Array.isArray(m.videos) ? m.videos : [];
+    const safeUrl = (u) => /^https?:\/\/[^\s<>"']+$/i.test(String(u || "").trim()) ? String(u).trim() : "";
+
+    const pptx = new window.PptxGenJS();
+    pptx.layout = "LAYOUT_16x9";
+    pptx.author = id.namaGuru || "SIAP-PAK-SMP";
+    pptx.company = id.sekolah || "SIAP-PAK-SMP";
+    pptx.subject = `${id.mapel || "PAK-BP"} — ${tp.bab}`;
+    pptx.title = m.pptTitle || `${tp.code} — ${tp.bab}`;
+
+    const NAVY = "1B365D";
+    const NAVY_DARK = "122540";
+    const GOLD = "D4A437";
+    const CREAM = "FAF9F5";
+    const INK = "1E293B";
+    const MUTED = "64748B";
+    const SOFT_BLUE = "EBF1F8";
+
+    // Slide 1: Cover
+    const cover = pptx.addSlide();
+    cover.background = { color: NAVY };
+    cover.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.22, h: 5.625, fill: { color: GOLD } });
+    cover.addShape(pptx.ShapeType.rect, { x: 0, y: 4.88, w: 10, h: 0.745, fill: { color: NAVY_DARK } });
+    cover.addText((id.sekolah || "SIAP-PAK-SMP").toUpperCase(), {
+      x: 0.75, y: 0.6, w: 8.6, h: 0.35, fontSize: 12, bold: true, color: "F3D27D", fontFace: "Calibri"
+    });
+    cover.addText(m.pptTitle || tp.bab, {
+      x: 0.75, y: 1.35, w: 8.6, h: 1.65, fontSize: 30, bold: true, color: "FFFFFF", fontFace: "Georgia", valign: "middle"
+    });
+    cover.addText(`${id.mapel || "Pendidikan Agama Kristen dan Budi Pekerti"}\nKelas ${gradeRoman} / Fase D • Semester ${tp.semester} • TP ${tp.code} • ${tp.jp} JP`, {
+      x: 0.75, y: 3.15, w: 8.6, h: 0.9, fontSize: 14.5, color: "DCE6F4", fontFace: "Calibri", lineSpacingMultiple: 1.3
+    });
+    if (tp.ayat) {
+      cover.addText(`Ayat Rujukan: ${tp.ayat}`, {
+        x: 0.75, y: 4.18, w: 6.5, h: 0.4, fontSize: 13, italic: true, bold: true, color: "F3D27D", fontFace: "Calibri"
+      });
+    }
+    cover.addText(`Guru: ${id.namaGuru || "-"}   |   TA ${id.tahunAjaran || "2026/2027"}`, {
+      x: 0.75, y: 5.08, w: 8.6, h: 0.35, fontSize: 11.5, color: "CBD5E1", fontFace: "Calibri"
+    });
+
+    // Content Slides
+    for (let i = 0; i < slidesSource.length; i++) {
+      const s = slidesSource[i];
+      const slide = pptx.addSlide();
+      slide.background = { color: CREAM };
+      slide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 10, h: 0.85, fill: { color: NAVY } });
+      slide.addShape(pptx.ShapeType.rect, { x: 0, y: 0.85, w: 10, h: 0.06, fill: { color: GOLD } });
+      slide.addText(s.title || `Slide ${i + 1}`, {
+        x: 0.55, y: 0.16, w: 8.3, h: 0.52, fontSize: 20, bold: true, color: "FFFFFF", fontFace: "Georgia", valign: "middle"
+      });
+      slide.addText(`${i + 2}`, {
+        x: 9.0, y: 0.24, w: 0.6, h: 0.35, fontSize: 12, bold: true, color: "F3D27D", align: "right", fontFace: "Calibri"
+      });
+
+      const imgSrc = String(s.imageUrl || "").trim();
+      const isDataImg = /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(imgSrc);
+      const isHttpImg = !!safeUrl(imgSrc);
+      const hasImg = isDataImg || isHttpImg;
+
+      const bodyW = hasImg ? 5.35 : 8.9;
+      const lines = String(s.bullets || "")
+        .split(/\r?\n/)
+        .map(l => l.replace(/^[•\-*]\s*/, "").trim())
+        .filter(Boolean);
+
+      if (lines.length > 0) {
+        const textItems = lines.map(line => ({
+          text: line,
+          options: { bullet: true, breakLine: true, fontSize: 15, color: INK, fontFace: "Calibri", paraSpaceAfter: 8 }
+        }));
+        slide.addText(textItems, {
+          x: 0.6, y: 1.18, w: bodyW, h: 3.35, valign: "top", lineSpacingMultiple: 1.2
+        });
+      }
+
+      if (hasImg) {
+        let imgAdded = false;
+        if (isDataImg) {
+          try {
+            slide.addImage({ data: imgSrc, x: 6.18, y: 1.2, w: 3.25, h: 2.95, sizing: { type: "contain", w: 3.25, h: 2.95 } });
+            imgAdded = true;
+          } catch (e) {}
+        }
+        if (!imgAdded && isHttpImg) {
+          slide.addShape(pptx.ShapeType.roundRect, { x: 6.18, y: 1.25, w: 3.25, h: 2.35, fill: { color: SOFT_BLUE }, line: { color: "C7D6EA", pt: 1 } });
+          slide.addText("Ilustrasi / Gambar Materi\n(Klik tautan di bawah untuk membuka)", {
+            x: 6.32, y: 1.75, w: 2.97, h: 1.0, fontSize: 11.5, color: NAVY, align: "center", valign: "middle", fontFace: "Calibri"
+          });
+          slide.addText("Buka Gambar", {
+            x: 6.5, y: 2.85, w: 2.6, h: 0.4, fontSize: 11.5, bold: true, color: "1D4ED8", align: "center", underline: true,
+            hyperlink: { url: imgSrc, tooltip: imgSrc }
+          });
+        }
+      }
+
+      const vidLink = safeUrl(s.videoUrl);
+      if (vidLink) {
+        slide.addShape(pptx.ShapeType.roundRect, { x: 0.6, y: 4.66, w: 8.85, h: 0.44, fill: { color: SOFT_BLUE }, line: { color: "C7D6EA", pt: 0.75 } });
+        slide.addText([
+          { text: "Video Terkait: ", options: { bold: true, color: NAVY } },
+          { text: vidLink, options: { color: "1D4ED8", underline: true, hyperlink: { url: vidLink, tooltip: "Buka video pembelajaran" } } }
+        ], { x: 0.78, y: 4.71, w: 8.5, h: 0.34, fontSize: 10.5, fontFace: "Calibri", valign: "middle" });
+      }
+
+      slide.addText(`${tp.code} • ${tp.bab} — ${id.sekolah || "SIAP-PAK-SMP"}`, {
+        x: 0.55, y: 5.22, w: 8.9, h: 0.28, fontSize: 9, color: MUTED, fontFace: "Calibri"
+      });
+    }
+
+    // Closing Slide: Video References & External PPT Link
+    const endSlide = pptx.addSlide();
+    endSlide.background = { color: NAVY };
+    endSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.22, h: 5.625, fill: { color: GOLD } });
+    endSlide.addText("Sumber Video & Tindak Lanjut", {
+      x: 0.75, y: 0.6, w: 8.6, h: 0.6, fontSize: 26, bold: true, color: "FFFFFF", fontFace: "Georgia"
+    });
+    const refItems = [];
+    if (safeUrl(m.pptLink)) {
+      refItems.push({ text: "Presentasi Eksternal (Canva/Slides/Drive): ", options: { bold: true, color: "F3D27D", fontSize: 13 } });
+      refItems.push({ text: safeUrl(m.pptLink), options: { color: "93C5FD", underline: true, fontSize: 12, breakLine: true, hyperlink: { url: safeUrl(m.pptLink) } } });
+    }
+    videos.forEach((v, idx) => {
+      const vu = safeUrl(v.url);
+      if (!vu) return;
+      refItems.push({ text: `Video ${idx + 1}: ${v.title || "Video Pembelajaran"} — `, options: { bold: true, color: "FFFFFF", fontSize: 12.5 } });
+      refItems.push({ text: vu, options: { color: "93C5FD", underline: true, fontSize: 11, breakLine: true, hyperlink: { url: vu } } });
+    });
+    if (refItems.length === 0) {
+      refItems.push({ text: "Terima kasih telah mengikuti pembelajaran hari ini.\nTerus praktikkan nilai iman Kristen dalam kehidupan sehari-hari.", options: { color: "DCE6F4", fontSize: 16 } });
+    }
+    endSlide.addText(refItems, { x: 0.75, y: 1.45, w: 8.6, h: 3.1, valign: "top", lineSpacingMultiple: 1.45, fontFace: "Calibri" });
+    endSlide.addText(m.pptNotes ? `Catatan Guru: ${m.pptNotes}` : `Disusun dengan SIAP-PAK-SMP • ${id.namaGuru || ""}`, {
+      x: 0.75, y: 4.82, w: 8.6, h: 0.45, fontSize: 10.5, color: "CBD5E1", fontFace: "Calibri"
+    });
+
+    const slugCode = String(tp.code || "modul").replace(/[^a-zA-Z0-9_-]/g, "-").toLowerCase();
+    const fname = `ppt-${slugCode}-kelas-${tp.grade}.pptx`;
+    await pptx.writeFile({ fileName: fname });
+    return { ok: true, filename: fname };
+  }
+
   window.SIAP_EXPORT = {
     PAPER_SIZES,
     FONT_FAMILIES,
     getLayoutConfig,
     applyPrintLayoutCss,
     exportRealDocx,
-    exportRealXlsx
+    exportRealXlsx,
+    exportModulPptx
   };
 })();

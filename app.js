@@ -67,6 +67,7 @@
   let cloudSyncNote = "";
   let cloudSaveTimer = null;
   let cloudSchemaReady = true;
+  let pendingSlideImgIdx = null;
 
   // Protected Route Registry (fail-closed role-based access control)
   const PUBLIC_AUTH_ROUTES = ["login", "register", "forgot"];
@@ -675,7 +676,34 @@
     if (!state.modulAjar[tp.id] && window.SIAP_MODUL) {
       state.modulAjar[tp.id] = window.SIAP_MODUL.buildDefaultModulForTp(tp, state);
     }
-    return state.modulAjar[tp.id];
+    const m = state.modulAjar[tp.id];
+    if (m) {
+      if (!Array.isArray(m.videos)) m.videos = [];
+      if (!Array.isArray(m.pptSlides)) m.pptSlides = [];
+      if (m.pptTitle === undefined) m.pptTitle = `Materi Ajar — ${String(tp.bab || "").replace(/^Bab\s+\d+:\s*/i, "")}`;
+      if (m.pptLink === undefined) m.pptLink = "";
+      if (m.pptNotes === undefined) m.pptNotes = "";
+    }
+    return m;
+  }
+
+  function isSafeHttpUrl(url) {
+    if (window.SIAP_MODUL && typeof window.SIAP_MODUL.isSafeHttpUrl === "function") {
+      return window.SIAP_MODUL.isSafeHttpUrl(url);
+    }
+    return /^https?:\/\/[^\s<>"']+$/i.test(String(url || "").trim());
+  }
+
+  function getYouTubeEmbedId(url) {
+    if (window.SIAP_MODUL && typeof window.SIAP_MODUL.getYouTubeId === "function") {
+      return window.SIAP_MODUL.getYouTubeId(url);
+    }
+    return "";
+  }
+
+  function isSafeSlideImg(src) {
+    const s = String(src || "").trim();
+    return /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(s) || isSafeHttpUrl(s);
   }
 
   function countEffectiveWeeks(grade, sem) {
@@ -2550,6 +2578,8 @@
             <span class="badge ${el.badgeClass}" style="font-size:10.5px;">${esc(el.nama)}</span>
             <span class="badge" style="background:var(--bg-subtle);color:var(--ink-secondary);font-size:10.5px;">${m.dpl.length} DPL</span>
             <span class="badge" style="background:var(--bg-subtle);color:var(--ink-secondary);font-size:10.5px;">${tp.jp} JP / ${m.pertemuan} Pert.</span>
+            ${m.videos.length ? `<span class="badge badge-el-3" style="font-size:10.5px;">▶ ${m.videos.length} Video</span>` : ""}
+            ${(m.pptLink || m.pptSlides.length) ? `<span class="badge badge-gold" style="font-size:10.5px;">PPT${m.pptSlides.length ? ` (${m.pptSlides.length})` : ""}</span>` : ""}
           </div>
           <div style="font-size:11.2px;color:var(--ink-muted);">
             <strong>Model:</strong> ${esc(m.praktikPedagogis)}
@@ -2611,6 +2641,7 @@
         </div>
         <div class="toolbar-group pengawas-hide">
           <button class="btn btn-sm" id="btnRegenModul" title="Buat ulang dari data terbaru CP/TP/KKTP">↻ Buat Ulang Otomatis</button>
+          <button class="btn btn-sm btn-sage" id="btnPptxModul" title="Unduh PowerPoint (.pptx) Materi Ajar per Bab">Ekspor PPT (.pptx)</button>
           <button class="btn btn-sm btn-gold" id="btnPrintModul">Cetak / PDF</button>
           <button class="btn btn-sm btn-primary" id="btnWordModul">Ekspor Word (.doc)</button>
         </div>
@@ -2764,6 +2795,96 @@
             </div>
           </div>
 
+          <div class="modul-editor-group">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <h4 style="margin:0;">G. Link Video Pembelajaran (YouTube / Vimeo / Google Drive)</h4>
+              <button type="button" class="btn btn-sm btn-primary" id="btnAddModulVideo">+ Tambah Video</button>
+            </div>
+            <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">
+              Link <strong>YouTube</strong> otomatis menampilkan pratinjau pemutar video di halaman modul &amp; ikut tercantum saat cetak PDF / ekspor PPT.
+            </div>
+            ${m.videos.length === 0 ? `<div style="font-size:12.2px;color:var(--ink-muted);padding:10px 12px;background:#FAF9F6;border:1px dashed var(--border-strong);border-radius:8px;">Belum ada video pembelajaran. Klik <strong>+ Tambah Video</strong> untuk menambahkan.</div>` : m.videos.map((v, idx) => `
+              <div class="media-item-row" data-video-row="${idx}">
+                <div class="media-item-head">
+                  <strong style="font-size:12.5px;color:var(--primary-dark);">Video #${idx + 1}</strong>
+                  <button type="button" class="btn btn-sm btn-danger" data-del-video="${idx}">Hapus</button>
+                </div>
+                <div class="form-grid">
+                  <div class="form-field">
+                    <label>Judul Video</label>
+                    <input class="input" data-video-field="title" data-video-idx="${idx}" value="${esc(v.title || "")}" placeholder="cth: Video Ilustrasi Kasih Karunia Allah">
+                  </div>
+                  <div class="form-field">
+                    <label>URL Link Video (https://...)</label>
+                    <input type="url" class="input" data-video-field="url" data-video-idx="${idx}" value="${esc(v.url || "")}" placeholder="https://www.youtube.com/watch?v=...">
+                  </div>
+                  <div class="form-field full">
+                    <label>Catatan / Menit Penting (Opsional)</label>
+                    <input class="input" data-video-field="note" data-video-idx="${idx}" value="${esc(v.note || "")}" placeholder="cth: Putar menit 01:15–04:30 sebagai pemantik diskusi">
+                  </div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+
+          <div class="modul-editor-group">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <h4 style="margin:0;">H. PowerPoint Materi Ajar (Gambar &amp; Video per Bab)</h4>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" id="btnGenDefaultSlides">↻ Muat 6 Slide Otomatis</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btnAddModulSlide">+ Tambah Slide</button>
+              </div>
+            </div>
+            <div class="form-grid mb-12">
+              <div class="form-field">
+                <label>Judul Presentasi Materi</label>
+                <input class="input" name="pptTitle" value="${esc(m.pptTitle || "")}" placeholder="cth: Materi Ajar — ${esc(tp.bab)}">
+              </div>
+              <div class="form-field">
+                <label>Link Presentasi Eksternal (Canva / Google Slides / GDrive)</label>
+                <input type="url" class="input" name="pptLink" value="${esc(m.pptLink || "")}" placeholder="https://docs.google.com/presentation/... atau https://canva.com/...">
+              </div>
+              <div class="form-field full">
+                <label>Catatan Presentasi (Opsional)</label>
+                <input class="input" name="pptNotes" value="${esc(m.pptNotes || "")}" placeholder="cth: Gunakan kuis interaktif pada slide ke-4">
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--ink-muted);margin-bottom:10px;">
+              Susun poin slide di bawah ini (lengkap dengan gambar ilustrasi &amp; link video terkait), lalu klik <strong>Ekspor PPT (.pptx)</strong> untuk mengunduh file PowerPoint asli siap pakai! Gambar yang diunggah dikompres otomatis agar ringan di cloud.
+            </div>
+            ${m.pptSlides.length === 0 ? `<div style="font-size:12.2px;color:var(--ink-muted);padding:10px 12px;background:#FAF9F6;border:1px dashed var(--border-strong);border-radius:8px;">Belum ada slide materi kustom. Klik <strong>↻ Muat 6 Slide Otomatis</strong> atau <strong>+ Tambah Slide</strong> untuk mulai menyusun.</div>` : m.pptSlides.map((s, idx) => `
+              <div class="media-item-row" data-slide-row="${idx}">
+                <div class="media-item-head">
+                  <strong style="font-size:12.5px;color:var(--primary-dark);">Slide #${idx + 1}</strong>
+                  <button type="button" class="btn btn-sm btn-danger" data-del-slide="${idx}">Hapus Slide</button>
+                </div>
+                <div class="form-grid">
+                  <div class="form-field full">
+                    <label>Judul Slide</label>
+                    <input class="input" data-slide-field="title" data-slide-idx="${idx}" value="${esc(s.title || "")}" placeholder="cth: Memahami Makna Kasih dalam Keluarga">
+                  </div>
+                  <div class="form-field full">
+                    <label>Poin Materi Slide (1 baris = 1 poin bullet)</label>
+                    <textarea class="textarea" data-slide-field="bullets" data-slide-idx="${idx}" style="min-height:80px;" placeholder="Tuliskan poin-poin inti materi per baris...">${esc(s.bullets || "")}</textarea>
+                  </div>
+                  <div class="form-field">
+                    <label>URL Gambar Ilustrasi (atau Upload Ringan)</label>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <input type="text" class="input" style="flex:1;min-width:160px;" data-slide-field="imageUrl" data-slide-idx="${idx}" value="${esc(String(s.imageUrl || "").startsWith("data:") ? "" : (s.imageUrl || ""))}" placeholder="${String(s.imageUrl || "").startsWith("data:") ? "(Gambar terunggah tersimpan)" : "https://.../gambar.jpg"}">
+                      <button type="button" class="btn btn-sm" data-upload-slide-img="${idx}">Upload Gambar</button>
+                      ${s.imageUrl ? `<button type="button" class="btn btn-sm btn-danger" data-clear-slide-img="${idx}">Hapus</button>` : ""}
+                    </div>
+                    ${s.imageUrl && isSafeSlideImg(s.imageUrl) ? `<img class="media-img-preview" src="${esc(s.imageUrl)}" alt="Preview gambar slide ${idx + 1}" style="margin-top:6px;">` : ""}
+                  </div>
+                  <div class="form-field">
+                    <label>Link Video Terkait Slide Ini (Opsional)</label>
+                    <input type="url" class="input" data-slide-field="videoUrl" data-slide-idx="${idx}" value="${esc(s.videoUrl || "")}" placeholder="https://www.youtube.com/watch?v=...">
+                  </div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+
           <div style="display:flex;justify-content:flex-end;gap:10px;margin-bottom:24px;">
             <button type="button" class="btn" data-modul-tab="preview">Batal</button>
             <button type="submit" class="btn btn-primary">Simpan Perubahan Modul</button>
@@ -2882,7 +3003,7 @@
           </table>
         </div>
 
-        <div class="modul-section" style="margin-bottom:0;">
+        <div class="modul-section">
           <h3 class="modul-section-title">F. Lampiran</h3>
           <table class="modul-kv-table" style="margin-bottom:12px;">
             <tr><th>Lembar Kerja Peserta Didik (LKPD)</th><td><div class="modul-pre">${esc(m.lkpdRingkas)}</div></td></tr>
@@ -2909,6 +3030,73 @@
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div class="modul-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 class="modul-section-title" style="margin:0;border:none;padding:0;">G. Video Pembelajaran</h3>
+            <button type="button" class="btn btn-sm pengawas-hide no-print" data-modul-tab="edit">+ Kelola Video</button>
+          </div>
+          ${m.videos.length === 0
+            ? `<div style="font-size:12.5px;color:var(--ink-muted);padding:12px 14px;background:#FAF9F6;border:1px dashed var(--border-strong);border-radius:9px;">Belum ada link video pembelajaran untuk bab ini. ${isPengawas() ? "" : 'Klik <strong>+ Kelola Video</strong> untuk menambahkan link YouTube / Vimeo / Google Drive.'}</div>`
+            : `<div class="modul-video-grid">${m.videos.map((v, idx) => {
+                const safeV = isSafeHttpUrl(v.url) ? String(v.url).trim() : "";
+                const ytId = safeV ? getYouTubeEmbedId(safeV) : "";
+                return `
+                  <div class="modul-video-card">
+                    ${ytId ? `
+                      <div class="modul-video-frame no-print">
+                        <iframe src="https://www.youtube-nocookie.com/embed/${esc(ytId)}" title="${esc(v.title || `Video ${idx + 1}`)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+                      </div>
+                    ` : ""}
+                    <div class="modul-video-body">
+                      <div class="modul-video-title">${idx + 1}. ${esc(v.title || "Video Pembelajaran")}</div>
+                      ${v.note ? `<div class="modul-video-note">${esc(v.note)}</div>` : ""}
+                      ${safeV ? `<a href="${esc(safeV)}" target="_blank" rel="noopener noreferrer" style="font-size:11.8px;color:var(--primary);word-break:break-all;font-weight:600;">${ytId ? "Tonton di YouTube ↗" : esc(safeV)}</a>` : `<span style="font-size:11.5px;color:var(--rose);">URL tidak valid</span>`}
+                    </div>
+                  </div>
+                `;
+              }).join("")}</div>`
+          }
+        </div>
+
+        <div class="modul-section" style="margin-bottom:0;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 class="modul-section-title" style="margin:0;border:none;padding:0;">H. PowerPoint Materi Ajar (Gambar &amp; Video per Bab)</h3>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;" class="pengawas-hide no-print">
+              <button type="button" class="btn btn-sm" data-modul-tab="edit">Kelola Slide &amp; Link PPT</button>
+              <button type="button" class="btn btn-sm btn-sage" id="btnPptxModulInline">Unduh .pptx</button>
+            </div>
+          </div>
+          ${(m.pptLink && isSafeHttpUrl(m.pptLink)) || m.pptNotes ? `
+            <div class="modul-ppt-banner">
+              <div>
+                <div style="font-weight:700;font-size:13.2px;color:var(--primary-dark);">${esc(m.pptTitle || `Materi Ajar — ${tp.bab}`)}</div>
+                ${m.pptNotes ? `<div style="font-size:12px;color:var(--ink-secondary);margin-top:2px;">${esc(m.pptNotes)}</div>` : ""}
+              </div>
+              ${m.pptLink && isSafeHttpUrl(m.pptLink) ? `<a class="btn btn-sm btn-primary no-print" href="${esc(m.pptLink)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Buka Presentasi (Slides / Canva) ↗</a><div class="print-only" style="font-size:10.5px;">Link PPT: ${esc(m.pptLink)}</div>` : ""}
+            </div>
+          ` : ""}
+          ${m.pptSlides.length === 0
+            ? `<div style="font-size:12.5px;color:var(--ink-muted);padding:12px 14px;background:#FAF9F6;border:1px dashed var(--border-strong);border-radius:9px;">Belum ada slide materi kustom untuk bab ini. ${isPengawas() ? "" : 'Saat Anda menekan <strong>Ekspor PPT (.pptx)</strong>, sistem otomatis menyusun 6+ slide rapi dari isi Modul Ajar &amp; video terkait.'}</div>`
+            : `<div class="modul-slide-grid">${m.pptSlides.map((s, idx) => {
+                const sv = isSafeHttpUrl(s.videoUrl) ? String(s.videoUrl).trim() : "";
+                const si = isSafeSlideImg(s.imageUrl) ? String(s.imageUrl).trim() : "";
+                return `
+                  <div class="modul-slide-card">
+                    <div class="modul-slide-card-head">
+                      <span>${esc(s.title || `Slide ${idx + 1}`)}</span>
+                      <span class="modul-slide-num">#${idx + 1}</span>
+                    </div>
+                    <div class="modul-slide-card-body">
+                      ${si ? `<img class="modul-slide-img" src="${esc(si)}" alt="Ilustrasi ${esc(s.title || `Slide ${idx + 1}`)}">` : ""}
+                      <div class="modul-pre" style="font-size:11.8px;">${esc(s.bullets || "-")}</div>
+                      ${sv ? `<a href="${esc(sv)}" target="_blank" rel="noopener noreferrer" style="font-size:11.3px;color:var(--primary);font-weight:600;margin-top:auto;">▶ Video terkait ↗</a>` : ""}
+                    </div>
+                  </div>
+                `;
+              }).join("")}</div>`
+          }
         </div>
       </div>
 
@@ -5137,6 +5325,205 @@
     const btnWordModul = document.getElementById("btnWordModul");
     if (btnWordModul) btnWordModul.onclick = () => exportWord();
 
+    const triggerExportPptx = async () => {
+      if (blockIfPengawas("ekspor PowerPoint")) return;
+      const tp = state.tpList.find(t => t.id === ui.modulTpId);
+      if (!tp || !window.SIAP_EXPORT || typeof window.SIAP_EXPORT.exportModulPptx !== "function") {
+        showToast("Fitur ekspor PPT belum tersedia.");
+        return;
+      }
+      const m = ensureModul(tp);
+      try {
+        showToast("Menyusun file PowerPoint (.pptx)...");
+        const res = await window.SIAP_EXPORT.exportModulPptx(tp, m, state);
+        if (!res.ok) {
+          alert(res.message);
+          return;
+        }
+        showToast(`PowerPoint berhasil diunduh: ${res.filename}`);
+      } catch (err) {
+        alert("Gagal mengekspor PPT: " + err.message);
+      }
+    };
+    const btnPptxModul = document.getElementById("btnPptxModul");
+    if (btnPptxModul) btnPptxModul.onclick = triggerExportPptx;
+    const btnPptxModulInline = document.getElementById("btnPptxModulInline");
+    if (btnPptxModulInline) btnPptxModulInline.onclick = triggerExportPptx;
+
+    // Helper: baca nilai terbaru dari form editor modul agar tidak hilang saat klik tambah/hapus media
+    function collectModulFormDraft(tp) {
+      const formEl = document.getElementById("modulEditorForm");
+      const cur = ensureModul(tp);
+      if (!formEl) return cur;
+      const fd = new FormData(formEl);
+      const dplChecked = fd.getAll("dpl");
+      const prinsipChecked = fd.getAll("prinsip");
+      const videos = (cur.videos || []).map((v, idx) => {
+        const tEl = formEl.querySelector(`[data-video-field="title"][data-video-idx="${idx}"]`);
+        const uEl = formEl.querySelector(`[data-video-field="url"][data-video-idx="${idx}"]`);
+        const nEl = formEl.querySelector(`[data-video-field="note"][data-video-idx="${idx}"]`);
+        return {
+          ...v,
+          title: tEl ? tEl.value.trim() : v.title,
+          url: uEl ? uEl.value.trim() : v.url,
+          note: nEl ? nEl.value.trim() : v.note
+        };
+      });
+      const pptSlides = (cur.pptSlides || []).map((s, idx) => {
+        const tEl = formEl.querySelector(`[data-slide-field="title"][data-slide-idx="${idx}"]`);
+        const bEl = formEl.querySelector(`[data-slide-field="bullets"][data-slide-idx="${idx}"]`);
+        const iEl = formEl.querySelector(`[data-slide-field="imageUrl"][data-slide-idx="${idx}"]`);
+        const vEl = formEl.querySelector(`[data-slide-field="videoUrl"][data-slide-idx="${idx}"]`);
+        const typedImg = iEl ? iEl.value.trim() : "";
+        return {
+          ...s,
+          title: tEl ? tEl.value.trim() : s.title,
+          bullets: bEl ? bEl.value.trim() : s.bullets,
+          imageUrl: typedImg ? typedImg : (String(s.imageUrl || "").startsWith("data:") ? s.imageUrl : ""),
+          videoUrl: vEl ? vEl.value.trim() : s.videoUrl
+        };
+      });
+      const pertemuan = Math.max(1, Math.min(12, Number(fd.get("pertemuan")) || cur.pertemuan));
+      return {
+        ...cur,
+        customized: true,
+        updatedAt: new Date().toISOString().slice(0, 10),
+        topikKontekstual: String(fd.get("topikKontekstual") || "").trim(),
+        pertemuan,
+        identifikasiMurid: String(fd.get("identifikasiMurid") || "").trim(),
+        analisisMateri: String(fd.get("analisisMateri") || "").trim(),
+        dpl: dplChecked.length ? dplChecked : ["dpl1"],
+        cpTeks: String(fd.get("cpTeks") || "").trim(),
+        lintasDisiplin: String(fd.get("lintasDisiplin") || "").trim(),
+        praktikPedagogis: String(fd.get("praktikPedagogis") || "").trim(),
+        kemitraan: String(fd.get("kemitraan") || "").trim(),
+        lingkunganBelajar: String(fd.get("lingkunganBelajar") || "").trim(),
+        pemanfaatanDigital: String(fd.get("pemanfaatanDigital") || "").trim(),
+        prinsipAktif: prinsipChecked.length ? prinsipChecked : ["berkesadaran", "bermakna", "menggembirakan"],
+        pertanyaanPemantik: String(fd.get("pertanyaanPemantik") || "").trim(),
+        kegiatanAwal: String(fd.get("kegiatanAwal") || "").trim(),
+        langkahMemahami: String(fd.get("langkahMemahami") || "").trim(),
+        langkahMengaplikasi: String(fd.get("langkahMengaplikasi") || "").trim(),
+        langkahMerefleksi: String(fd.get("langkahMerefleksi") || "").trim(),
+        kegiatanPenutup: String(fd.get("kegiatanPenutup") || "").trim(),
+        asesmenAwal: String(fd.get("asesmenAwal") || "").trim(),
+        asesmenProses: String(fd.get("asesmenProses") || "").trim(),
+        asesmenAkhir: String(fd.get("asesmenAkhir") || "").trim(),
+        pengayaanRemedial: String(fd.get("pengayaanRemedial") || "").trim(),
+        lkpdRingkas: String(fd.get("lkpdRingkas") || "").trim(),
+        bahanBacaan: String(fd.get("bahanBacaan") || "").trim(),
+        refleksiGuru: String(fd.get("refleksiGuru") || "").trim(),
+        pptTitle: String(fd.get("pptTitle") || "").trim(),
+        pptLink: String(fd.get("pptLink") || "").trim(),
+        pptNotes: String(fd.get("pptNotes") || "").trim(),
+        videos,
+        pptSlides
+      };
+    }
+
+    const btnAddVideo = document.getElementById("btnAddModulVideo");
+    if (btnAddVideo) {
+      btnAddVideo.onclick = () => {
+        if (blockIfPengawas("tambah video")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        const draft = collectModulFormDraft(tp);
+        draft.videos.push({ id: "vid-" + Date.now(), title: "", url: "", note: "" });
+        state.modulAjar[tp.id] = draft;
+        saveState("Slot video ditambahkan.");
+        renderCurrentPage();
+      };
+    }
+
+    document.querySelectorAll("[data-del-video]").forEach(btn => {
+      btn.onclick = () => {
+        if (blockIfPengawas("hapus video")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        const idx = Number(btn.dataset.delVideo);
+        const draft = collectModulFormDraft(tp);
+        draft.videos.splice(idx, 1);
+        state.modulAjar[tp.id] = draft;
+        saveState("Video dihapus.");
+        renderCurrentPage();
+      };
+    });
+
+    const btnGenSlides = document.getElementById("btnGenDefaultSlides");
+    if (btnGenSlides) {
+      btnGenSlides.onclick = () => {
+        if (blockIfPengawas("buat slide otomatis")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp || !window.SIAP_MODUL.buildDefaultSlidesForTp) return;
+        const draft = collectModulFormDraft(tp);
+        if (draft.pptSlides.length > 0 && !confirm("Ganti daftar slide saat ini dengan 6 slide otomatis dari isi Modul Ajar?")) return;
+        draft.pptSlides = window.SIAP_MODUL.buildDefaultSlidesForTp(tp, draft, state);
+        state.modulAjar[tp.id] = draft;
+        saveState("6 slide otomatis berhasil dimuat.");
+        renderCurrentPage();
+      };
+    }
+
+    const btnAddSlide = document.getElementById("btnAddModulSlide");
+    if (btnAddSlide) {
+      btnAddSlide.onclick = () => {
+        if (blockIfPengawas("tambah slide")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        const draft = collectModulFormDraft(tp);
+        draft.pptSlides.push({
+          id: "sl-" + Date.now(),
+          title: `Slide ${draft.pptSlides.length + 1}`,
+          bullets: "",
+          imageUrl: "",
+          videoUrl: ""
+        });
+        state.modulAjar[tp.id] = draft;
+        saveState("Slide baru ditambahkan.");
+        renderCurrentPage();
+      };
+    }
+
+    document.querySelectorAll("[data-del-slide]").forEach(btn => {
+      btn.onclick = () => {
+        if (blockIfPengawas("hapus slide")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        const idx = Number(btn.dataset.delSlide);
+        const draft = collectModulFormDraft(tp);
+        draft.pptSlides.splice(idx, 1);
+        state.modulAjar[tp.id] = draft;
+        saveState("Slide dihapus.");
+        renderCurrentPage();
+      };
+    });
+
+    document.querySelectorAll("[data-upload-slide-img]").forEach(btn => {
+      btn.onclick = () => {
+        if (blockIfPengawas("upload gambar slide")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        state.modulAjar[tp.id] = collectModulFormDraft(tp);
+        pendingSlideImgIdx = Number(btn.dataset.uploadSlideImg);
+        const inp = document.getElementById("pptSlideImgInput");
+        if (inp) inp.click();
+      };
+    });
+
+    document.querySelectorAll("[data-clear-slide-img]").forEach(btn => {
+      btn.onclick = () => {
+        if (blockIfPengawas("hapus gambar slide")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        const idx = Number(btn.dataset.clearSlideImg);
+        const draft = collectModulFormDraft(tp);
+        if (draft.pptSlides[idx]) draft.pptSlides[idx].imageUrl = "";
+        state.modulAjar[tp.id] = draft;
+        saveState("Gambar slide dihapus.");
+        renderCurrentPage();
+      };
+    });
+
     const btnRegenModul = document.getElementById("btnRegenModul");
     if (btnRegenModul) {
       btnRegenModul.onclick = () => {
@@ -5158,41 +5545,30 @@
         if (blockIfPengawas("simpan Modul Ajar")) return;
         const tp = state.tpList.find(t => t.id === ui.modulTpId);
         if (!tp) return;
-        const fd = new FormData(modulForm);
-        const cur = ensureModul(tp);
-        const dplChecked = fd.getAll("dpl");
-        const prinsipChecked = fd.getAll("prinsip");
-        const pertemuan = Math.max(1, Math.min(12, Number(fd.get("pertemuan")) || cur.pertemuan));
-        state.modulAjar[tp.id] = {
-          ...cur,
-          customized: true,
-          updatedAt: new Date().toISOString().slice(0, 10),
-          topikKontekstual: String(fd.get("topikKontekstual") || "").trim(),
-          pertemuan,
-          identifikasiMurid: String(fd.get("identifikasiMurid") || "").trim(),
-          analisisMateri: String(fd.get("analisisMateri") || "").trim(),
-          dpl: dplChecked.length ? dplChecked : ["dpl1"],
-          cpTeks: String(fd.get("cpTeks") || "").trim(),
-          lintasDisiplin: String(fd.get("lintasDisiplin") || "").trim(),
-          praktikPedagogis: String(fd.get("praktikPedagogis") || "").trim(),
-          kemitraan: String(fd.get("kemitraan") || "").trim(),
-          lingkunganBelajar: String(fd.get("lingkunganBelajar") || "").trim(),
-          pemanfaatanDigital: String(fd.get("pemanfaatanDigital") || "").trim(),
-          prinsipAktif: prinsipChecked.length ? prinsipChecked : ["berkesadaran", "bermakna", "menggembirakan"],
-          pertanyaanPemantik: String(fd.get("pertanyaanPemantik") || "").trim(),
-          kegiatanAwal: String(fd.get("kegiatanAwal") || "").trim(),
-          langkahMemahami: String(fd.get("langkahMemahami") || "").trim(),
-          langkahMengaplikasi: String(fd.get("langkahMengaplikasi") || "").trim(),
-          langkahMerefleksi: String(fd.get("langkahMerefleksi") || "").trim(),
-          kegiatanPenutup: String(fd.get("kegiatanPenutup") || "").trim(),
-          asesmenAwal: String(fd.get("asesmenAwal") || "").trim(),
-          asesmenProses: String(fd.get("asesmenProses") || "").trim(),
-          asesmenAkhir: String(fd.get("asesmenAkhir") || "").trim(),
-          pengayaanRemedial: String(fd.get("pengayaanRemedial") || "").trim(),
-          lkpdRingkas: String(fd.get("lkpdRingkas") || "").trim(),
-          bahanBacaan: String(fd.get("bahanBacaan") || "").trim(),
-          refleksiGuru: String(fd.get("refleksiGuru") || "").trim()
-        };
+        const draft = collectModulFormDraft(tp);
+        // Validasi ringan agar hanya link http/https yang disimpan
+        draft.videos = draft.videos.filter(v => v.title || v.url || v.note);
+        for (const v of draft.videos) {
+          if (v.url && !isSafeHttpUrl(v.url)) {
+            alert(`Link video "${v.title || v.url}" harus diawali http:// atau https://`);
+            return;
+          }
+        }
+        if (draft.pptLink && !isSafeHttpUrl(draft.pptLink)) {
+          alert("Link presentasi eksternal harus diawali http:// atau https://");
+          return;
+        }
+        for (const s of draft.pptSlides) {
+          if (s.videoUrl && !isSafeHttpUrl(s.videoUrl)) {
+            alert(`Link video pada slide "${s.title}" harus diawali http:// atau https://`);
+            return;
+          }
+          if (s.imageUrl && !isSafeSlideImg(s.imageUrl)) {
+            alert(`Link gambar pada slide "${s.title}" harus diawali http:// atau https://`);
+            return;
+          }
+        }
+        state.modulAjar[tp.id] = draft;
         ui.modulTab = "preview";
         saveState(`Modul Ajar ${tp.code} berhasil disimpan.`);
         renderCurrentPage();
@@ -5365,6 +5741,34 @@
             currentSession = getActiveSessionObj();
             showToast("Foto pengguna berhasil diperbarui.");
             renderCurrentPage();
+          },
+          (errMsg) => alert(errMsg)
+        );
+      });
+    }
+
+    // Slide illustration image upload (compressed to stay lightweight in localStorage & Supabase state_json)
+    const slideImgInput = document.getElementById("pptSlideImgInput");
+    if (slideImgInput) {
+      slideImgInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        const idx = pendingSlideImgIdx;
+        pendingSlideImgIdx = null;
+        e.target.value = "";
+        if (!file || idx === null || blockIfPengawas("upload gambar slide")) return;
+        const tp = state.tpList.find(t => t.id === ui.modulTpId);
+        if (!tp) return;
+        resizeImageFile(
+          file,
+          560,
+          false,
+          (dataUrl) => {
+            const m = ensureModul(tp);
+            if (m && m.pptSlides[idx]) {
+              m.pptSlides[idx].imageUrl = dataUrl;
+              saveState(`Gambar untuk Slide #${idx + 1} berhasil diunggah.`);
+              renderCurrentPage();
+            }
           },
           (errMsg) => alert(errMsg)
         );

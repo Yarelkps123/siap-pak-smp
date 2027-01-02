@@ -159,13 +159,96 @@
       bahanBacaan:
         `• Alkitab (${ayat}).\n• ${tp.sumber || `Buku Siswa & Buku Panduan Guru PAK-BP Kelas ${gradeRoman} Kemendikbudristek`}.\n• Lembar konteks/artikel aktual remaja yang dipilih guru sesuai topik "${shortTopic}".`,
       refleksiGuru:
-        `1. Apakah seluruh murid tampak antusias dan merasakan suasana Berkesadaran, Bermakna, dan Menggembirakan?\n2. Bagian mana dari tahapan Memahami/Mengaplikasi/Merefleksi yang perlu diperbaiki pada pertemuan berikutnya?\n3. Murid mana yang membutuhkan pendampingan lebih lanjut atau tantangan pengayaan?`
+        `1. Apakah seluruh murid tampak antusias dan merasakan suasana Berkesadaran, Bermakna, dan Menggembirakan?\n2. Bagian mana dari tahapan Memahami/Mengaplikasi/Merefleksi yang perlu diperbaiki pada pertemuan berikutnya?\n3. Murid mana yang membutuhkan pendampingan lebih lanjut atau tantangan pengayaan?`,
+      videos: [],
+      pptTitle: `Materi Ajar — ${shortTopic}`,
+      pptLink: "",
+      pptNotes: "",
+      pptSlides: []
     };
+  }
+
+  function isSafeHttpUrl(url) {
+    const s = String(url || "").trim();
+    return /^https?:\/\/[^\s<>"']+$/i.test(s);
+  }
+
+  function getYouTubeId(url) {
+    const s = String(url || "").trim();
+    if (!isSafeHttpUrl(s)) return "";
+    const patterns = [
+      /[?&]v=([A-Za-z0-9_-]{11})(?:[&#?]|$)/,
+      /youtu\.be\/([A-Za-z0-9_-]{11})(?:[&#?]|$)/,
+      /youtube\.com\/embed\/([A-Za-z0-9_-]{11})(?:[&#?]|$)/,
+      /youtube\.com\/shorts\/([A-Za-z0-9_-]{11})(?:[&#?]|$)/,
+      /youtube\.com\/live\/([A-Za-z0-9_-]{11})(?:[&#?]|$)/
+    ];
+    for (let i = 0; i < patterns.length; i++) {
+      const m = s.match(patterns[i]);
+      if (m && m[1]) return m[1];
+    }
+    return "";
+  }
+
+  function buildDefaultSlidesForTp(tp, modul, state) {
+    const m = modul || buildDefaultModulForTp(tp, state);
+    const shortTopic = String(tp.bab || "").replace(/^Bab\s+\d+:\s*/i, "");
+    const gradeRoman = tp.grade === 7 ? "VII" : tp.grade === 8 ? "VIII" : "IX";
+    const ayat = tp.ayat || "Matius 22:37-39";
+    const firstVideoUrl = Array.isArray(m.videos) && m.videos.length ? (m.videos[0].url || "") : "";
+    const nowId = Date.now();
+    return [
+      {
+        id: `sl-${nowId}-1`,
+        title: `${tp.bab}`,
+        bullets: `Kelas ${gradeRoman} / Fase D • Semester ${tp.semester}\nAlokasi: ${tp.jp} JP (${m.pertemuan || 2} Pertemuan)\nAyat Alkitab: ${ayat}`,
+        imageUrl: "",
+        videoUrl: ""
+      },
+      {
+        id: `sl-${nowId}-2`,
+        title: "Tujuan Pembelajaran & Pemantik",
+        bullets: `TP ${tp.code}: ${tp.tp}\nIndikator: ${tp.indikator || "-"}\nPertanyaan Pemantik:\n${String(m.pertanyaanPemantik || "").split("\n")[0] || ""}`.trim(),
+        imageUrl: "",
+        videoUrl: ""
+      },
+      {
+        id: `sl-${nowId}-3`,
+        title: `Memahami Firman Tuhan (${ayat})`,
+        bullets: `Topik: ${shortTopic}\nLingkup Materi: ${tp.lingkupMateri || "-"}\nDiskusikan pesan utama Allah dalam ${ayat} dan kaitannya dengan kehidupan remaja masa kini.`,
+        imageUrl: "",
+        videoUrl: firstVideoUrl
+      },
+      {
+        id: `sl-${nowId}-4`,
+        title: "Mengaplikasi (Aksi Nyata Kelompok)",
+        bullets: `Model: ${m.praktikPedagogis || "Diskusi & Proyek"}\nTugas kelompok: ${tp.indikator || "Buat karya kreatif yang mencerminkan iman Kristen."}\nSiapkan presentasi dan umpan balik santun.`,
+        imageUrl: "",
+        videoUrl: ""
+      },
+      {
+        id: `sl-${nowId}-5`,
+        title: "Merefleksi (Jurnal Pribadi)",
+        bullets: `Hal baru apa yang aku pahami hari ini?\nSikap/kebiasaan apa yang perlu aku perbaiki?\nKomitmen aksi nyata apa yang akan kulakukan minggu ini?`,
+        imageUrl: "",
+        videoUrl: ""
+      },
+      {
+        id: `sl-${nowId}-6`,
+        title: "Penutup & Doa Komitmen",
+        bullets: `Rangkuman inti materi: "${shortTopic}"\nSumber belajar: Alkitab (${ayat}) & ${tp.sumber || "Buku PAK-BP SMP"}\nTindak lanjut: Terapkan komitmen kasih dalam keseharian.`,
+        imageUrl: "",
+        videoUrl: ""
+      }
+    ];
   }
 
   window.SIAP_MODUL = {
     DPL_LIST,
     PRINSIP_LIST,
-    buildDefaultModulForTp
+    buildDefaultModulForTp,
+    buildDefaultSlidesForTp,
+    isSafeHttpUrl,
+    getYouTubeId
   };
 })();
